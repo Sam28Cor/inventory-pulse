@@ -1,0 +1,99 @@
+# CLAUDE.md — inventory-pulse
+
+## Project Overview
+
+Inventory intelligence application for an operations lead at an $80M consumer products company. The app answers one question every morning: **what needs action today, and why.** Three core surfaces: a ranked priority list, a plain-English question box, and a deterministic reorder recommendation panel.
+
+## Tech Stack & Constraints
+
+- Next.js 14 (App Router, Server Components by default)
+- TypeScript in strict mode
+- Tailwind CSS only. No CSS modules, no styled-components.
+- shadcn/ui for all primitives (Card, Table, Badge, Button, Input, Skeleton)
+- Supabase for Auth + Postgres (via `@supabase/ssr`)
+- Claude API (Anthropic SDK) with tool use for the question box
+- Vitest for unit tests
+- Deploy: Vercel
+
+## Design Constraints (non-negotiable)
+
+- **Single accent color** defined as CSS variable `--accent`. No default purple.
+- **Two typefaces max.** Display font must NOT be Inter, Roboto, Arial, or system-ui. Use a distinctive serif or geometric sans (e.g., "Instrument Serif" + "Geist Sans").
+- **Every data row must display a plain-English reason string.** No badge-only rows.
+- **Loading states, empty states, and error states are REQUIRED** on every data surface. Skeletons over spinners.
+- **No decorative gradients, no fake 3D.** Whitespace, alignment, and scale create hierarchy first.
+- **Buttons and interactive elements must have hover and focus-visible states.**
+
+## Architecture Decisions
+
+- All business logic lives in `/lib`. Components never compute business rules.
+- `/lib/inventory.ts` contains pure functions: `calculateDaysOfSupply`, `calculateStockOutRisk`, `calculateReorderQuantity`, `rankProductsByUrgency`.
+- Every function that touches money, inventory, or supplier data MUST have a unit test in `/lib/__tests__/`.
+- The "Ask the data" feature uses Claude tool use. The model returns a structured filter object, NEVER raw SQL. Our code runs the filter against the database.
+- The reorder recommendation is deterministic. It comes from `/lib/inventory.ts`, not from the LLM. The LLM explains. The formula decides.
+
+## Directory Structure
+
+/app
+/login — sign-in page
+/dashboard — priority view + ask box + recommendation panel
+/api/ask — Claude tool-use endpoint
+/components
+/ui — shadcn primitives only
+/dashboard — feature components
+/lib
+inventory.ts — pure business logic
+supabase.ts — client + server helpers
+errors.ts — error helpers
+/prisma
+schema.prisma — database schema
+seed.ts — realistic seed data
+
+
+## Conventions
+
+- **Naming:** Components PascalCase. Utilities camelCase. Files kebab-case.
+- **Error handling:** Use `/lib/errors.ts`. Never throw raw strings.
+- **Validation:** Use Zod for all external input (API routes, form submissions).
+- **Components:** Named exports. One component per file.
+- **Tests:** Co-locate in `/lib/__tests__/`. Every business logic function has edge-case tests (zero sales, zero stock, negative inputs).
+
+## Commands
+
+```bash
+pnpm install
+pnpm dev
+pnpm vitest run lib/__tests__/inventory.test.ts
+pnpm tsc --noEmit
+pnpm lint
+pnpm build
+```
+
+## Anti-Patterns
+
+Do not do these without explicit instruction:
+
+- Do not mock the database in integration tests.
+- Do not add new dependencies without flagging them first.
+- Do not write comments that restate the function name ("// calculates reorder quantity").
+- Do not use `any` type.
+- Do not skip loading/empty/error states on any data surface.
+- Do not let the LLM write SQL. It returns structured filters only.
+
+## Current State
+
+- [ ] Project scaffolded
+- [ ] CLAUDE.md created
+- [ ] MCP servers connected
+- [ ] Database schema + seed data
+- [ ] Business logic + tests
+- [ ] Auth + login
+- [ ] Priority view
+- [ ] Ask the data (Claude tool use)
+- [ ] Recommendation panel
+- [ ] UI polish
+- [ ] Deployed to Vercel
+
+## Next Steps
+
+Start with: "Phase 1 — create the Prisma schema and seed script."
