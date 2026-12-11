@@ -80,12 +80,13 @@ Do not do these without explicit instruction:
 - Do not skip loading/empty/error states on any data surface.
 - Do not let the LLM write SQL. It returns structured filters only.
 
+
 ## Current State
 
-- [ ] Project scaffolded
-- [ ] CLAUDE.md created
-- [ ] MCP servers connected
-- [ ] Database schema + seed data
+- [x] Project scaffolded
+- [x] CLAUDE.md created
+- [x] MCP servers connected
+- [x] Database schema + seed data
 - [ ] Business logic + tests
 - [ ] Auth + login
 - [ ] Priority view
@@ -96,4 +97,5 @@ Do not do these without explicit instruction:
 
 ## Next Steps
 
-Start with: "Phase 1 — create the Prisma schema and seed script."
+Phase 2 — build `/lib/inventory.ts` with pure business logic functions and full unit test coverage in `/lib/__tests__/inventory.test.ts`.
+
