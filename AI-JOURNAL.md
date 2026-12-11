@@ -86,7 +86,7 @@ Three lines. Works. `vite-tsconfig-paths` dropped from `package.json`.
 
 ## 3. Typed commitlint config imported a transitive dependency
 
-**When:** Setting up husky and commitlint (commit `6d18bb7` → `60e2a90`)
+**When:** Setting up husky and commitlint (commit `9f97041` → `2b1b5d8`)
 
 **What I asked for:** A `commitlint.config.ts` that enforces conventional commits.
 
