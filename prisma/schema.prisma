@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Supplier {
+  id               String    @id @default(cuid())
+  name             String
+  contactEmail     String
+  avgLeadTimeDays  Int
+  reliabilityScore Float
+  products         Product[]
+
+  @@index([reliabilityScore])
+}
+
+model Product {
+  id           String         @id @default(cuid())
+  name         String
+  sku          String         @unique
+  category     String
+  unitCost     Float
+  unitPrice    Float
+  safetyStock  Int
+  supplierId   String
+  supplier     Supplier       @relation(fields: [supplierId], references: [id])
+  salesHistory SalesHistory[]
+  stockLevel   StockLevel?
+
+  @@index([category])
+}
+
+model SalesHistory {
+  id           String   @id @default(cuid())
+  productId    String
+  product      Product  @relation(fields: [productId], references: [id])
+  date         DateTime
+  quantitySold Int
+
+  @@index([productId, date])
+}
+
+model StockLevel {
+  id              String   @id @default(cuid())
+  productId       String   @unique
+  product         Product  @relation(fields: [productId], references: [id])
+  currentQuantity Int
+  lastUpdated     DateTime @default(now())
+}
