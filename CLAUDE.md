@@ -97,5 +97,6 @@ Do not do these without explicit instruction:
 
 ## Next Steps
 
+Start with: "Phase 1 — create the Prisma schema and seed script."
 Phase 2 — build `/lib/inventory.ts` with pure business logic functions and full unit test coverage in `/lib/__tests__/inventory.test.ts`.
 
