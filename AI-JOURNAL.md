@@ -119,3 +119,86 @@ export default {
 ```
 
 The lesson: when a model adds a type import you didn't ask for, check that the type's package is in `dependencies` or `devDependencies` before accepting the change.
+
+---
+
+## 4. `Promise.all` concurrent queries collapsed Supabase's session pooler
+
+**When:** Debugging `prisma/validate-seed.ts`
+
+**What I asked for:** A validation script that checks seed data integrity — no negative stock, exactly 90 days of sales history per product, and correct scenario counts.
+
+**What I got:**
+
+```ts
+const [products, salesByProduct] = await Promise.all([
+  prisma.product.findMany({ select: { id: true, sku: true } }),
+  prisma.salesHistory.groupBy({ by: ['productId'], _count: { id: true } }),
+])
+
+// ...
+
+const allWithStock = await prisma.product.findMany({
+  include: {
+    stockLevel: true,
+    salesHistory: { select: { quantitySold: true } },
+    supplier: { select: { avgLeadTimeDays: true, reliabilityScore: true } },
+  },
+})
+```
+
+**What was wrong:** Two problems stacked.
+
+First, the `Promise.all` calls opened multiple simultaneous connections to Supabase's session-mode pooler (port 5432). Session mode keeps one real database connection per client connection. Opening several at once overloaded the pool, and the server dropped connections mid-query with P1001 and P1017 errors.
+
+Second, the large `findMany` with `include` pulled all 200 products together with 90 days of sales history each — 18,000 rows in a single response. The server closed the connection before the payload finished transferring.
+
+**What I did instead:** Made every query sequential and replaced the large `findMany` with three small targeted queries joined in memory:
+
+```ts
+const products = await prisma.product.findMany({ select: { id: true, sku: true } })
+const salesByProduct = await prisma.salesHistory.groupBy({ by: ['productId'], _count: { id: true } })
+
+// ...
+
+const salesSums = await prisma.salesHistory.groupBy({ by: ['productId'], _sum: { quantitySold: true } })
+const stockLevels = await prisma.stockLevel.findMany({ select: { productId: true, currentQuantity: true } })
+const productsWithSuppliers = await prisma.product.findMany({
+  select: {
+    id: true,
+    supplier: { select: { avgLeadTimeDays: true, reliabilityScore: true } },
+  },
+})
+```
+
+No concurrent connections, no oversized payload. The lesson: `Promise.all` is an optimisation for latency. When the bottleneck is connection count rather than round-trip time — as it is with PgBouncer in session mode — it is actively harmful.
+
+---
+
+## 5. `sslmode=require` means opposite things in psql and Prisma
+
+**When:** Debugging `prisma/validate-seed.ts` — same session as entry 4
+
+**What I asked for:** A working `DATABASE_URL` for Supabase.
+
+**What I got:**
+
+```
+DATABASE_URL="postgresql://...@aws-0-us-west-2.pooler.supabase.com:5432/postgres?sslmode=require"
+```
+
+**What was wrong:** `sslmode=require` has different semantics depending on who reads it.
+
+In psql (libpq): *require SSL, but do not verify the certificate.* The connection is encrypted; the cert is not checked.
+
+In Prisma's Rust query engine: *require SSL and perform full certificate verification.* Prisma's engine uses `rustls`, which is strict about the certificate chain. Supabase's pooler certificate failed that check, so every Prisma query returned P1001 "Can't reach database server" — the same error as a TCP failure — with no hint that SSL was the actual cause. psql connected fine the whole time, which made the database look healthy.
+
+The mismatch is invisible at a glance: the same string, the same intent, opposite outcomes.
+
+**What I did instead:** Changed `sslmode=require` to `sslmode=no-verify` in `.env`. In Prisma's dialect, `no-verify` means *require SSL, skip cert verification* — which is what psql's `require` has always meant.
+
+```
+DATABASE_URL="postgresql://...@aws-0-us-west-2.pooler.supabase.com:5432/postgres?sslmode=no-verify"
+```
+
+The lesson: when a connection string parameter name is shared between tools, check that both tools assign it the same semantics before assuming the generated config is correct.
