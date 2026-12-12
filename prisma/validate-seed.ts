@@ -28,11 +28,9 @@ async function main() {
   if (negativeSales > 0) fail(`${negativeSales} sales records have negative quantity`)
   else pass('No negative sales quantities')
 
-  // ── Exactly 90 days per product (single groupBy — avoids N+1 queries) ────
-  const [products, salesByProduct] = await Promise.all([
-    prisma.product.findMany({ select: { id: true, sku: true } }),
-    prisma.salesHistory.groupBy({ by: ['productId'], _count: { id: true } }),
-  ])
+  // ── Exactly 90 days per product ───────────────────────────────────────────
+  const products = await prisma.product.findMany({ select: { id: true, sku: true } })
+  const salesByProduct = await prisma.salesHistory.groupBy({ by: ['productId'], _count: { id: true } })
 
   const countMap = new Map(salesByProduct.map((r) => [r.productId, r._count.id]))
   const badHistory: string[] = []
@@ -47,25 +45,32 @@ async function main() {
   }
 
   // ── Scenario counts ───────────────────────────────────────────────────────
-  const allWithStock = await prisma.product.findMany({
-    include: {
-      stockLevel: true,
-      salesHistory: { select: { quantitySold: true } },
+  // Sequential small queries — avoids both the 18k-row findMany and concurrent
+  // connection pressure on Supabase's session pooler.
+  const salesSums = await prisma.salesHistory.groupBy({ by: ['productId'], _sum: { quantitySold: true } })
+  const stockLevels = await prisma.stockLevel.findMany({ select: { productId: true, currentQuantity: true } })
+  const productsWithSuppliers = await prisma.product.findMany({
+    select: {
+      id: true,
       supplier: { select: { avgLeadTimeDays: true, reliabilityScore: true } },
     },
   })
+
+  const totalSalesMap = new Map(salesSums.map((r) => [r.productId, r._sum.quantitySold ?? 0]))
+  const stockMap = new Map(stockLevels.map((r) => [r.productId, r.currentQuantity]))
 
   let scenarioA = 0
   let scenarioB = 0
   let scenarioC = 0
   let healthy = 0
 
-  for (const p of allWithStock) {
-    if (!p.stockLevel) continue
+  for (const p of productsWithSuppliers) {
+    const currentQty = stockMap.get(p.id)
+    if (currentQty === undefined) continue
 
-    const totalSales = p.salesHistory.reduce((s, r) => s + r.quantitySold, 0)
+    const totalSales = totalSalesMap.get(p.id) ?? 0
     const avgDailySales = totalSales / 90
-    const daysOfSupply = avgDailySales > 0 ? p.stockLevel.currentQuantity / avgDailySales : 9999
+    const daysOfSupply = avgDailySales > 0 ? currentQty / avgDailySales : 9999
 
     const isA = daysOfSupply < 7 && p.supplier.reliabilityScore > 0.8
     const isB = daysOfSupply > 60 && avgDailySales < 20
