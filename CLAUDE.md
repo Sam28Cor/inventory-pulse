@@ -63,7 +63,7 @@ seed.ts — realistic seed data
 ```bash
 pnpm install
 pnpm dev
-pnpm vitest run lib/__tests__/inventory.test.ts
+NODE_OPTIONS='--require=./vitest-crypto-polyfill.cjs' pnpm vitest run
 pnpm tsc --noEmit
 pnpm lint
 pnpm build

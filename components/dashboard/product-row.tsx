@@ -1,25 +1,11 @@
 import { cn } from '@/lib/utils'
-import type { EnrichedProduct, StockOutRisk, ProductCategory } from '@/lib/inventory'
+import type { EnrichedProduct, StockOutRisk } from '@/lib/inventory'
 
-const riskStripe: Record<StockOutRisk, string> = {
-  critical: 'border-l-red-500',
-  high: 'border-l-orange-400',
-  medium: 'border-l-amber-400',
-  low: 'border-l-emerald-400',
-}
-
-const categoryBadge: Record<ProductCategory, string> = {
-  'stock-out': 'bg-red-50 text-red-700 ring-1 ring-red-200',
-  excess: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
-  'late-supplier': 'bg-orange-50 text-orange-700 ring-1 ring-orange-200',
-  healthy: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
-}
-
-const categoryLabel: Record<ProductCategory, string> = {
-  'stock-out': 'Stock Out',
-  excess: 'Excess',
-  'late-supplier': 'Late Supplier',
-  healthy: 'Healthy',
+const riskDotClass: Record<StockOutRisk, string> = {
+  critical: 'bg-risk-high',
+  high: 'bg-risk-medium',
+  medium: 'bg-risk-low',
+  low: 'bg-status-healthy',
 }
 
 interface ProductRowProps {
@@ -35,29 +21,33 @@ export function ProductRow({ product, selected, onClick }: ProductRowProps) {
     <button
       onClick={onClick}
       className={cn(
-        'w-full text-left rounded-lg border-l-4 border border-border bg-card px-4 py-3 space-y-1.5 transition-colors',
-        'hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
-        riskStripe[product.stockOutRisk],
-        selected && 'bg-secondary ring-1 ring-primary/20',
+        'relative w-full text-left pl-5 pr-4 py-3.5 transition-colors',
+        'hover:bg-secondary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
       )}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="font-display text-sm font-medium leading-tight truncate">{product.name}</p>
-          <p className="text-xs text-muted-foreground tabular-nums mt-0.5">
-            {product.sku} &middot; {days}d supply
-          </p>
-        </div>
+      {/* Selection indicator — independent of border utilities to avoid tailwind-merge conflicts */}
+      <span
+        className={cn(
+          'absolute left-0 inset-y-0 w-1 transition-colors',
+          selected ? 'bg-accent' : 'bg-transparent',
+        )}
+      />
+      <div className="flex items-start gap-3">
         <span
-          className={cn(
-            'flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
-            categoryBadge[product.category],
-          )}
-        >
-          {categoryLabel[product.category]}
-        </span>
+          className={cn('mt-[7px] w-2 h-2 rounded-full flex-shrink-0', riskDotClass[product.stockOutRisk])}
+          aria-label={`${product.stockOutRisk} risk`}
+        />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="text-sm font-medium leading-tight truncate">{product.name}</p>
+            <span className="flex-shrink-0 text-xs tabular-nums text-muted-foreground whitespace-nowrap">
+              {product.currentStock.toLocaleString()} · {days}d
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground/60 mt-0.5 tabular-nums">{product.sku}</p>
+          <p className="text-xs text-muted-foreground mt-1.5 leading-snug line-clamp-2">{product.reason}</p>
+        </div>
       </div>
-      <p className="text-xs text-muted-foreground leading-snug line-clamp-2">{product.reason}</p>
     </button>
   )
 }

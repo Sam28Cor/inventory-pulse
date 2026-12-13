@@ -409,3 +409,143 @@ const lastUpdatedAt = latestStockUpdate
 ```
 
 The lesson: when a model generates a timestamp for a "last updated" label, verify it is reading from stored data rather than from the clock at render time. The two look identical in the output until the data and the page get out of sync.
+
+---
+
+## 11. `tailwind-merge` collapsed `border-l-4` and `border-l-accent` as competing utilities
+
+**When:** Phase 3 — building `components/dashboard/product-row.tsx`
+
+**What I asked for:** A selected-row indicator: a colored left border that appears on the active product and is absent on others, toggled via a `selected` boolean prop.
+
+**What I got:**
+
+```tsx
+<button
+  className={cn(
+    'w-full text-left border-l-4 px-4 py-3.5',
+    selected ? 'border-l-accent' : 'border-l-transparent',
+  )}
+>
+```
+
+**What was wrong:** The selection indicator worked correctly only for the initial/default product. Clicking any other row left the accent border on the first row and showed no border on the newly selected one — as if `selected` never changed.
+
+The root cause was `tailwind-merge` inside `cn()`. Tailwind-merge groups all `border-l-*` utilities — both width variants (`border-l-4`, `border-l-2`) and color variants (`border-l-accent`, `border-l-transparent`) — into the same conflict group. When it saw `border-l-4` and `border-l-accent` together, it treated them as competing utilities for the same slot and silently dropped one, depending on class order and internal resolution rules. The resulting class string was not what the component intended, and because the DOM still had `border-l-4`, the browser painted the border with whatever color it inherited — not transparent.
+
+**What I did instead:** Replaced the border entirely with an absolutely positioned `<span>` that uses `bg-accent` or `bg-transparent`. Background-color utilities have no overlap with border utilities, so tailwind-merge cannot collapse them.
+
+```tsx
+<button
+  className={cn(
+    'relative w-full text-left pl-5 pr-4 py-3.5 transition-colors',
+  )}
+>
+  <span
+    className={cn(
+      'absolute left-0 inset-y-0 w-1 transition-colors',
+      selected ? 'bg-accent' : 'bg-transparent',
+    )}
+  />
+  {/* content */}
+</button>
+```
+
+`pl-5` (20px) replaces `border-l-4 px-4` (4px border + 16px padding = same 20px offset). The visual result is identical; the reactivity now works because `bg-accent` and `bg-transparent` are unambiguous.
+
+The lesson: when a Tailwind class that encodes two concerns (width + color, or position + size) is combined with another utility of the same namespace via `cn()`, tailwind-merge can silently resolve the conflict incorrectly. Any conditional styling that must be reactive at runtime is safer using utilities from non-overlapping namespaces — or an inline style — rather than two variants of the same prefix.
+
+---
+
+## 12. Business logic left in the route handler instead of extracted to `/lib`
+
+**When:** Phase 3 — building `app/api/ask/route.ts`
+
+**What I asked for:** An API route that accepts a natural-language question, calls Claude with a tool that returns structured filter parameters, runs the filter against inventory data, and returns an answer.
+
+**What I got:** `FilterSchema`, `FilterInput`, `applyFilter`, and `summarizeProducts` defined inline inside the route file:
+
+```ts
+// app/api/ask/route.ts
+const FilterSchema = z.object({
+  product_name_contains: z.string().optional(),
+  category: z.string().optional(),
+  risk_type: z.enum(['stock_out', 'excess', 'late_supplier', 'all']).optional(),
+  days_ahead: z.number().optional(),
+  sort_by: z.enum(['urgency', 'name', 'stock']).optional(),
+})
+
+function applyFilter(products: EnrichedProduct[], filter: FilterInput): EnrichedProduct[] { ... }
+
+function summarizeProducts(products: EnrichedProduct[]): string { ... }
+```
+
+**What was wrong:** CLAUDE.md says "all business logic lives in `/lib`. Components never compute business rules." A route handler is not exempt. The filtering and summarisation logic are domain operations — testable, reusable, and independent of HTTP — but placing them in the route file made them untestable in isolation and invisible to any other caller that might need the same behaviour.
+
+The model generated a self-contained route because the prompt described a single feature. It did not ask whether filter and summarise were general operations that belonged in the shared lib. No test file was generated for them either, because the model had no test harness to hook into.
+
+**What I did instead:** Extracted all four exports to `lib/ask-filters.ts`:
+
+```ts
+// lib/ask-filters.ts
+export const FilterSchema = z.object({ ... })
+export type FilterInput = z.infer<typeof FilterSchema>
+
+export function applyFilter(products: EnrichedProduct[], filter: FilterInput): EnrichedProduct[] { ... }
+
+export function summarizeProducts(products: EnrichedProduct[]): string { ... }
+```
+
+The route now imports from there. `lib/__tests__/ask-filters.test.ts` covers all three with 32 tests — schema validation, filter combinations, sort modes, the 10-product cap, immutability, and the summarise format.
+
+The lesson: when a model writes a route handler that contains more than parsing and dispatching, check each function for domain logic and move it to `/lib`. Route handlers that grow their own business logic become impossible to test and to reuse. The right question after any route generation: "which functions in here belong to the domain, not to HTTP?"
+
+---
+
+## 13. Vitest startup failed — Vite 5 CJS bundle called `require('node:crypto').getRandomValues`
+
+**When:** Phase 3 — running `pnpm vitest run` after adding `lib/__tests__/ask-filters.test.ts`
+
+**What I asked for:** A working test run that covers the new `lib/ask-filters.ts` module.
+
+**What I got:**
+
+```
+TypeError: crypto$2.getRandomValues is not a function
+    at Object.getRandomValues (node:internal/crypto/webcrypto.js)
+    at resolveConfig (file:///.../.pnpm/vite@5.4.21/node_modules/vite/dist/node/chunks/dep-...cjs:...)
+```
+
+The error fired before any test file loaded. All 88 existing tests that had been passing stopped passing too.
+
+**What was wrong:** Vite 5.4.x ships a CJS bundle for environments that do not support ESM. That bundle calls `require('node:crypto').getRandomValues(...)` to generate cache-busting nonces during `resolveConfig`. The `require('node:crypto')` module object in Node.js does not have `getRandomValues` — that method lives on `globalThis.crypto` (the Web Crypto API), not on the legacy `crypto` module.
+
+The natural fix — `setupFiles` or `globalSetup` in `vitest.config.ts` — runs too late: Vite loads and calls `resolveConfig` before Vitest initialises the test environment. Any patch applied in a setup file never executes before the crash.
+
+The model's initial suggestion was to add a `globalSetup` file, which failed for this reason. Its second suggestion was to use `--experimental-vm-modules`, which is unrelated to the problem.
+
+**What I did instead:** Created `vitest-crypto-polyfill.cjs` — a CommonJS file that patches the `require` cache directly:
+
+```js
+// vitest-crypto-polyfill.cjs
+const crypto = require('node:crypto')
+if (!crypto.getRandomValues && crypto.webcrypto) {
+  crypto.getRandomValues = crypto.webcrypto.getRandomValues.bind(crypto.webcrypto)
+}
+```
+
+Loaded it before Vite via `NODE_OPTIONS`:
+
+```bash
+NODE_OPTIONS='--require=./vitest-crypto-polyfill.cjs' pnpm vitest run
+```
+
+Because `--require` runs before any module in the Node process, the patch is in place when Vite's CJS bundle calls `require('node:crypto')` during `resolveConfig`. The test suite started normally.
+
+Updated `CLAUDE.md` to record the full command:
+
+```bash
+NODE_OPTIONS='--require=./vitest-crypto-polyfill.cjs' pnpm vitest run
+```
+
+The lesson: when a test runner crashes before any test file loads, the failure is in the runner's own startup path — `setupFiles` and `globalSetup` are powerless. Look at the stack trace for which module is crashing, trace it to the point of failure, and patch at the process level (`--require`, `--import`) rather than inside the test framework lifecycle.

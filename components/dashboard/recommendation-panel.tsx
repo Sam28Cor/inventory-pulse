@@ -1,35 +1,23 @@
 'use client'
 
 import { useState } from 'react'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { SalesSparkline } from './sales-sparkline'
 import { cn } from '@/lib/utils'
-import type { EnrichedProduct, ProductCategory, StockOutRisk } from '@/lib/inventory'
+import type { EnrichedProduct, StockOutRisk } from '@/lib/inventory'
 
-const riskColor: Record<StockOutRisk, string> = {
-  critical: 'text-red-600',
-  high: 'text-orange-500',
-  medium: 'text-amber-500',
-  low: 'text-emerald-600',
+const riskLabel: Record<StockOutRisk, string> = {
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
 }
 
-const categoryColor: Record<ProductCategory, string> = {
-  'stock-out': 'bg-red-50 text-red-700 ring-1 ring-red-200',
-  excess: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
-  'late-supplier': 'bg-orange-50 text-orange-700 ring-1 ring-orange-200',
-  healthy: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
-}
-
-function Stat({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
-  return (
-    <div className="space-y-0.5">
-      <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">{label}</p>
-      <p className="text-2xl font-semibold tabular-nums leading-none">{value}</p>
-      {sub && <p className="text-xs text-muted-foreground">{sub}</p>}
-    </div>
-  )
+const riskClass: Record<StockOutRisk, string> = {
+  critical: 'text-risk-high',
+  high: 'text-risk-medium',
+  medium: 'text-risk-low',
+  low: 'text-status-healthy',
 }
 
 interface RecommendationPanelProps {
@@ -41,7 +29,7 @@ export function RecommendationPanel({ product }: RecommendationPanelProps) {
 
   if (!product) {
     return (
-      <div className="flex flex-col items-center justify-center h-64 rounded-xl border border-dashed border-border bg-muted/20">
+      <div className="flex flex-col items-center justify-center h-48 rounded-lg border border-dashed border-border">
         <p className="text-sm text-muted-foreground">Select a product to see recommendations</p>
         <p className="text-xs text-muted-foreground/60 mt-1">Click any row in the priority list</p>
       </div>
@@ -61,109 +49,96 @@ export function RecommendationPanel({ product }: RecommendationPanelProps) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      // Clipboard not available — silently ignore
+      // Clipboard not available
     }
   }
 
   return (
-    <Card className="shadow-sm">
-      <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <CardTitle className="font-display text-xl leading-tight">{product.name}</CardTitle>
-            <p className="text-xs text-muted-foreground mt-1 tabular-nums">
-              {product.sku} &middot; {product.category}
-            </p>
-          </div>
-          <span
-            className={cn(
-              'flex-shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide',
-              categoryColor[product.category],
-            )}
-          >
-            {product.category.replace('-', ' ')}
+    <div className="space-y-5">
+      <div>
+        <h2 className="font-display text-2xl leading-tight">{product.name}</h2>
+        <p className="text-xs text-muted-foreground mt-1 tabular-nums">
+          {product.sku} &middot;{' '}
+          <span className={cn(riskClass[product.stockOutRisk])}>
+            {riskLabel[product.stockOutRisk]} risk
           </span>
-        </div>
-      </CardHeader>
+        </p>
+      </div>
 
-      <CardContent className="space-y-5">
-        <div className="grid grid-cols-3 gap-4">
-          <Stat label="Days Supply" value={days} sub={`Lead: ${product.supplierLeadTimeDays}d`} />
-          <Stat label="In Stock" value={product.currentStock.toLocaleString()} sub="units" />
-          <Stat label="Daily Sales" value={avgSales} sub="units / day" />
-        </div>
-
+      <div className="grid grid-cols-3 gap-4">
         <div>
-          <div className="flex items-center justify-between mb-2">
-            <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">
-              30-Day Sales
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium">Days supply</p>
+          <p className="text-2xl font-semibold tabular-nums mt-0.5 leading-none">{days}</p>
+          <p className="text-[11px] text-muted-foreground mt-1">Lead: {product.supplierLeadTimeDays}d</p>
+        </div>
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium">In stock</p>
+          <p className="text-2xl font-semibold tabular-nums mt-0.5 leading-none">{product.currentStock.toLocaleString()}</p>
+          <p className="text-[11px] text-muted-foreground mt-1">units</p>
+        </div>
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium">Daily sales</p>
+          <p className="text-2xl font-semibold tabular-nums mt-0.5 leading-none">{avgSales}</p>
+          <p className="text-[11px] text-muted-foreground mt-1">units/day</p>
+        </div>
+      </div>
+
+      <div>
+        <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium mb-2">30-day trend</p>
+        <SalesSparkline data={product.dailySales} className="w-full h-10" />
+      </div>
+
+      <Separator />
+
+      {product.reorderQuantity > 0 ? (
+        <div className="space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium">
+              Reorder recommendation
             </p>
-            <span className={cn('text-xs font-semibold', riskColor[product.stockOutRisk])}>
-              {product.stockOutRisk.charAt(0).toUpperCase() + product.stockOutRisk.slice(1)} risk
+            <button
+              onClick={handleCopy}
+              className="text-[11px] text-accent hover:opacity-70 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-4xl font-bold tabular-nums text-accent">
+              {product.reorderQuantity.toLocaleString()}
             </span>
+            <span className="text-sm text-muted-foreground">units from {product.supplierName}</span>
           </div>
-          <SalesSparkline data={product.dailySales} className="w-full h-12" />
+          <p className="text-sm text-muted-foreground leading-relaxed">{product.reason}</p>
         </div>
-
-        <Separator />
-
-        {product.reorderQuantity > 0 ? (
-          <div className="rounded-lg bg-primary/5 border border-primary/20 p-4 space-y-2">
-            <div className="flex items-start justify-between gap-2">
-              <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">
-                Reorder Recommendation
-              </p>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleCopy}
-                className="h-6 px-2 text-[10px] text-muted-foreground hover:text-foreground -mt-0.5 -mr-1"
-              >
-                {copied ? 'Copied' : 'Copy'}
-              </Button>
-            </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-bold tabular-nums text-primary">
-                {product.reorderQuantity.toLocaleString()}
-              </span>
-              <span className="text-sm text-muted-foreground">units from {product.supplierName}</span>
-            </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">{product.reason}</p>
-          </div>
-        ) : (
-          <div className="rounded-lg bg-muted/40 border border-border p-4 space-y-1">
-            <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium">
-              Reorder Recommendation
-            </p>
-            <p className="text-sm font-medium text-emerald-600">No reorder needed</p>
-            <p className="text-xs text-muted-foreground leading-relaxed">{product.reason}</p>
-          </div>
-        )}
-
-        <Separator />
-
-        <div className="grid grid-cols-2 gap-4 text-sm">
-          <div>
-            <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium mb-1">
-              Supplier
-            </p>
-            <p className="font-medium">{product.supplierName}</p>
-            <p className="text-xs text-muted-foreground">
-              {Math.round(product.supplierReliabilityScore * 100)}% reliable &middot;{' '}
-              {product.supplierLeadTimeDays}d lead
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground uppercase tracking-wide font-medium mb-1">
-              Economics
-            </p>
-            <p className="font-medium tabular-nums">${product.unitCost.toFixed(2)} cost</p>
-            <p className="text-xs text-muted-foreground tabular-nums">
-              ${product.unitPrice.toFixed(2)} price &middot; {margin !== 'N/A' ? `${margin}%` : margin} margin
-            </p>
-          </div>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium">
+            Reorder recommendation
+          </p>
+          <p className="text-sm font-medium text-status-healthy">No reorder needed</p>
+          <p className="text-sm text-muted-foreground leading-relaxed">{product.reason}</p>
         </div>
-      </CardContent>
-    </Card>
+      )}
+
+      <Separator />
+
+      <div className="grid grid-cols-2 gap-4">
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium mb-1.5">Supplier</p>
+          <p className="text-sm font-medium">{product.supplierName}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {Math.round(product.supplierReliabilityScore * 100)}% reliable · {product.supplierLeadTimeDays}d lead
+          </p>
+        </div>
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wide font-medium mb-1.5">Economics</p>
+          <p className="text-sm font-medium tabular-nums">${product.unitCost.toFixed(2)} cost</p>
+          <p className="text-xs text-muted-foreground tabular-nums mt-0.5">
+            ${product.unitPrice.toFixed(2)} price · {margin !== 'N/A' ? `${margin}%` : margin} margin
+          </p>
+        </div>
+      </div>
+    </div>
   )
 }

@@ -43,6 +43,10 @@ const config: Config = {
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
+        'risk-high': 'hsl(var(--risk-high))',
+        'risk-medium': 'hsl(var(--risk-medium))',
+        'risk-low': 'hsl(var(--risk-low))',
+        'status-healthy': 'hsl(var(--status-healthy))',
       },
       borderRadius: {
         lg: 'var(--radius)',
