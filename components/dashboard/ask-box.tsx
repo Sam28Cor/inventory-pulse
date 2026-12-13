@@ -45,10 +45,8 @@ export function AskBox() {
     }
   }, [result])
 
-  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    if (!question.trim()) return
-
+  async function submitQuestion(q: string) {
+    if (!q.trim()) return
     setLoading(true)
     setError(null)
     setResult(null)
@@ -58,7 +56,7 @@ export function AskBox() {
       const res = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: question.trim() }),
+        body: JSON.stringify({ question: q.trim() }),
       })
 
       if (!res.ok) {
@@ -73,6 +71,11 @@ export function AskBox() {
     } finally {
       setLoading(false)
     }
+  }
+
+  function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    submitQuestion(question)
   }
 
   const suggestions = [
@@ -116,7 +119,7 @@ export function AskBox() {
             {suggestions.map((s) => (
               <button
                 key={s}
-                onClick={() => setQuestion(s)}
+                onClick={() => { setQuestion(s); submitQuestion(s) }}
                 className="text-[11px] px-2.5 py-1 rounded-full border border-border bg-muted/40 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {s}

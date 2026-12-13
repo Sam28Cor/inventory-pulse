@@ -1,15 +1,8 @@
 import { redirect } from 'next/navigation'
-import { prisma } from '@/lib/prisma'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
-import {
-  rankProductsByUrgency,
-  categorizeProduct,
-  type EnrichedProduct,
-  type InventoryProduct,
-} from '@/lib/inventory'
+import { categorizeProduct, type EnrichedProduct } from '@/lib/inventory'
+import { fetchRankedProducts, WINDOW_DAYS } from '@/lib/inventory-data'
 import { DashboardShell } from '@/components/dashboard/dashboard-shell'
-
-const WINDOW_DAYS = 30
 
 export default async function DashboardPage() {
   const supabase = createServerSupabaseClient()
@@ -18,39 +11,7 @@ export default async function DashboardPage() {
   } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const windowStart = new Date(Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000)
-
-  const dbProducts = await prisma.product.findMany({
-    include: {
-      supplier: true,
-      stockLevel: true,
-      salesHistory: {
-        where: { date: { gte: windowStart } },
-        orderBy: { date: 'asc' },
-      },
-    },
-  })
-
-  const inventoryInputs: InventoryProduct[] = dbProducts.map((p) => {
-    const totalSold = p.salesHistory.reduce((sum, s) => sum + s.quantitySold, 0)
-    return {
-      id: p.id,
-      name: p.name,
-      sku: p.sku,
-      category: p.category,
-      unitCost: p.unitCost,
-      unitPrice: p.unitPrice,
-      safetyStock: p.safetyStock,
-      currentStock: p.stockLevel?.currentQuantity ?? 0,
-      avgDailySales: totalSold / WINDOW_DAYS,
-      supplierLeadTimeDays: p.supplier.avgLeadTimeDays,
-      supplierReliabilityScore: p.supplier.reliabilityScore,
-    }
-  })
-
-  const ranked = rankProductsByUrgency(inventoryInputs)
-
-  const dbById = new Map(dbProducts.map((p) => [p.id, p]))
+  const { ranked, dbById, windowStart } = await fetchRankedProducts()
 
   const products: EnrichedProduct[] = ranked.map((r) => {
     const db = dbById.get(r.id)!
@@ -74,11 +35,14 @@ export default async function DashboardPage() {
     }
   })
 
-  const lastUpdatedAt = new Date().toLocaleTimeString('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  })
+  const latestStockUpdate = Array.from(dbById.values())
+    .map((p) => p.stockLevel?.lastUpdated)
+    .filter((d): d is Date => d != null)
+    .reduce<Date | null>((latest, d) => (latest === null || d > latest ? d : latest), null)
+
+  const lastUpdatedAt = latestStockUpdate
+    ? latestStockUpdate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+    : 'Unknown'
 
   return <DashboardShell products={products} userEmail={user.email ?? ''} lastUpdatedAt={lastUpdatedAt} />
 }

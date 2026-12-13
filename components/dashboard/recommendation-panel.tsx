@@ -50,7 +50,10 @@ export function RecommendationPanel({ product }: RecommendationPanelProps) {
 
   const days = isFinite(product.daysOfSupply) ? Math.round(product.daysOfSupply) : '∞'
   const avgSales = product.avgDailySales.toFixed(1)
-  const margin = (((product.unitPrice - product.unitCost) / product.unitPrice) * 100).toFixed(0)
+  const margin =
+    product.unitPrice > 0
+      ? (((product.unitPrice - product.unitCost) / product.unitPrice) * 100).toFixed(0)
+      : 'N/A'
 
   async function handleCopy() {
     try {
@@ -156,7 +159,7 @@ export function RecommendationPanel({ product }: RecommendationPanelProps) {
             </p>
             <p className="font-medium tabular-nums">${product.unitCost.toFixed(2)} cost</p>
             <p className="text-xs text-muted-foreground tabular-nums">
-              ${product.unitPrice.toFixed(2)} price &middot; {margin}% margin
+              ${product.unitPrice.toFixed(2)} price &middot; {margin !== 'N/A' ? `${margin}%` : margin} margin
             </p>
           </div>
         </div>

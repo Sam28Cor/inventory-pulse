@@ -202,3 +202,210 @@ DATABASE_URL="postgresql://...@aws-0-us-west-2.pooler.supabase.com:5432/postgres
 ```
 
 The lesson: when a connection string parameter name is shared between tools, check that both tools assign it the same semantics before assuming the generated config is correct.
+
+---
+
+## 6. API route had no auth check of its own — relied entirely on middleware
+
+**When:** Phase 3 — building `app/api/ask/route.ts`
+
+**What I asked for:** A POST route handler that accepts a natural-language question, calls Claude with tool use, and returns a structured answer.
+
+**What I got:**
+
+```ts
+export async function POST(request: NextRequest) {
+  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
+  if (!checkRateLimit(ip)) {
+    return NextResponse.json({ error: 'Too many requests.' }, { status: 429 })
+  }
+  // ... parse body, call Claude, return answer
+}
+```
+
+**What was wrong:** The route had no auth check. The middleware does protect `/api/ask` — but it protects it by redirecting unauthenticated requests to `/login` as a full HTML page. For a browser navigation that is fine. For the `fetch()` call in `AskBox`, the redirect returns a `200 OK` with HTML content. `res.json()` then throws, the error surfaces as a generic "Something went wrong", and there is no 401 anywhere in the chain. A programmatic caller who crafts a request with valid cookies also hits the route with no secondary check.
+
+The model correctly wired middleware for the page routes but assumed that was sufficient for the API route too. It did not ask how the client calls this endpoint, or what the middleware response looks like to a `fetch()`.
+
+**What I did instead:** Added an explicit `supabase.auth.getUser()` check at the top of the handler before any other work, returning a proper `401` if there is no session.
+
+```ts
+export async function POST(request: NextRequest) {
+  const supabase = createServerSupabaseClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  // ... rate limit, parse body, call Claude
+}
+```
+
+The lesson: middleware auth and route-handler auth solve different problems. Middleware is for navigating browsers; route handlers that are called with `fetch()` need their own check so they can return a machine-readable response.
+
+---
+
+## 7. Business logic duplicated across two files instead of extracted to `/lib`
+
+**When:** Phase 3 — building `app/dashboard/page.tsx` and `app/api/ask/route.ts`
+
+**What I asked for:** A Server Component that fetches and ranks inventory products, and a separate API route that does the same fetch to answer AI queries.
+
+**What I got:** The identical Prisma query and `WINDOW_DAYS = 30` constant copy-pasted into both files:
+
+```ts
+// app/dashboard/page.tsx
+const WINDOW_DAYS = 30
+
+const dbProducts = await prisma.product.findMany({
+  include: { supplier: true, stockLevel: true, salesHistory: { ... } },
+})
+const inventoryInputs = dbProducts.map((p) => ({
+  ...
+  avgDailySales: totalSold / WINDOW_DAYS,
+}))
+const ranked = rankProductsByUrgency(inventoryInputs)
+```
+
+```ts
+// app/api/ask/route.ts  — identical structure, different variable names
+const WINDOW_DAYS = 30
+
+const dbProducts = await prisma.product.findMany({
+  include: { supplier: true, stockLevel: true, salesHistory: { ... } },
+})
+const inputs = dbProducts.map((p) => ({
+  ...
+  avgDailySales: p.salesHistory.reduce(...) / WINDOW_DAYS,
+}))
+const ranked = rankProductsByUrgency(inputs)
+```
+
+**What was wrong:** This violates the CLAUDE.md rule that says "all business logic lives in `/lib`. Components never compute business rules." The window constant and the fetch-and-rank pipeline are business logic. Having two copies means that changing the sales window, the Prisma include shape, or the mapping logic requires editing two files, and there is no guarantee they stay in sync.
+
+The model generated each file independently from the prompt describing that feature, without asking whether the fetching logic was already implemented elsewhere.
+
+**What I did instead:** Extracted both into `lib/inventory-data.ts`:
+
+```ts
+export const WINDOW_DAYS = 30
+
+export async function fetchRankedProducts() {
+  const windowStart = new Date(Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000)
+  const dbProducts = await prisma.product.findMany({ include: { ... } })
+  const inputs: InventoryProduct[] = dbProducts.map((p) => ({ ... }))
+  const ranked = rankProductsByUrgency(inputs)
+  const dbById = new Map(dbProducts.map((p) => [p.id, p]))
+  return { ranked, dbById, windowStart }
+}
+```
+
+Both callers import from there. The page builds the full `dailySales` sparkline array from `dbById`; the route skips it. Single source of truth, single Prisma query shape to maintain.
+
+The lesson: when two features both need the same data, the model will generate two independent fetches unless explicitly told that the logic already exists. Describing the full architecture in the prompt, or reviewing the output for duplication before accepting, catches this.
+
+---
+
+## 8. `NaN` in margin calculation — division by zero, same pattern as entry 1
+
+**When:** Phase 3 — building `components/dashboard/recommendation-panel.tsx`
+
+**What I asked for:** A panel that shows unit economics for a selected product, including gross margin.
+
+**What I got:**
+
+```ts
+const margin = (((product.unitPrice - product.unitCost) / product.unitPrice) * 100).toFixed(0)
+```
+
+```tsx
+${product.unitPrice.toFixed(2)} price · {margin}% margin
+```
+
+**What was wrong:** When `unitPrice` is zero — an internal-only SKU, a bundle placeholder, a data entry error — the division produces `NaN`. `.toFixed(0)` on `NaN` returns the string `"NaN"`, which renders as `NaN% margin` in the UI. No error is thrown; the component renders silently broken output.
+
+This is the same failure mode as entry 1: the model generated the formula for the normal case without asking what happens at the boundary.
+
+**What I did instead:** Guard before dividing, and handle the display separately so the `%` suffix does not attach to `'N/A'`:
+
+```ts
+const margin =
+  product.unitPrice > 0
+    ? (((product.unitPrice - product.unitCost) / product.unitPrice) * 100).toFixed(0)
+    : 'N/A'
+```
+
+```tsx
+{margin !== 'N/A' ? `${margin}%` : margin} margin
+```
+
+The lesson: any formula with a variable in the denominator needs a zero guard. The model will not add one unless the prompt specifically mentions the edge case, or the type system makes the zero case impossible.
+
+---
+
+## 9. Hardcoded model ID that silently breaks on deprecation
+
+**When:** Phase 3 — building `app/api/ask/route.ts`
+
+**What I asked for:** A route that calls Claude via the Anthropic SDK to answer inventory questions.
+
+**What I got:**
+
+```ts
+const step1 = await client.messages.create({
+  model: 'claude-sonnet-4-20250514',
+  ...
+})
+```
+
+The same string appeared twice — once for the tool-call turn and once for the answer turn.
+
+**What was wrong:** The model pinned to whatever version it knew about at generation time. When Anthropic deprecates that model ID, every call silently routes to whatever fallback the API applies — or returns an error — with no indication in the codebase that the string needs updating. There is also no way to swap the model for testing or cost tuning without editing source code and redeploying.
+
+**What I did instead:** Replaced both occurrences with a module-level constant that reads from an environment variable:
+
+```ts
+const MODEL = process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-4-6'
+```
+
+The default is the current model; override it in the Vercel env vars without touching code.
+
+The lesson: model IDs are configuration, not code. Any hardcoded model string in generated output should be treated the same way as a hardcoded API base URL — extracted to an env var on the first pass, not after the first deprecation.
+
+---
+
+## 10. "Last updated" timestamp showed page-render time, not data freshness
+
+**When:** Phase 3 — building `app/dashboard/page.tsx` and `components/dashboard/dashboard-header.tsx`
+
+**What I asked for:** A dashboard header that shows when the inventory data was last updated.
+
+**What I got:**
+
+```ts
+const lastUpdatedAt = new Date().toLocaleTimeString('en-US', {
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+})
+```
+
+Passed into the header as a prop and displayed as "Last updated: 9:14 AM".
+
+**What was wrong:** `new Date()` captures when Next.js executed the Server Component — not when the underlying stock data was written. If the page is statically cached, or if the user looks at it an hour after the data was seeded, the timestamp will be wrong in both directions: stale pages show a fresh timestamp, and freshly rendered pages show a timestamp that has nothing to do with the data.
+
+The model generated a timestamp that answers "when did this page render?" and labelled it as answering "when was this data updated?" — two different questions with the same surface form.
+
+**What I did instead:** Read the actual `lastUpdated` field from `StockLevel` — the timestamp written by the seed script and updated whenever stock is ingested — and reduced across all products to find the most recent one:
+
+```ts
+const latestStockUpdate = Array.from(dbById.values())
+  .map((p) => p.stockLevel?.lastUpdated)
+  .filter((d): d is Date => d != null)
+  .reduce<Date | null>((latest, d) => (latest === null || d > latest ? d : latest), null)
+
+const lastUpdatedAt = latestStockUpdate
+  ? latestStockUpdate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+  : 'Unknown'
+```
+
+The lesson: when a model generates a timestamp for a "last updated" label, verify it is reading from stored data rather than from the clock at render time. The two look identical in the output until the data and the page get out of sync.

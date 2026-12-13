@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
-import { prisma } from '@/lib/prisma'
-import {
-  rankProductsByUrgency,
-  categorizeProduct,
-  type EnrichedProduct,
-  type InventoryProduct,
-} from '@/lib/inventory'
+import { categorizeProduct, type EnrichedProduct } from '@/lib/inventory'
+import { fetchRankedProducts } from '@/lib/inventory-data'
 import { toErrorMessage } from '@/lib/errors'
+import { createServerSupabaseClient } from '@/lib/supabase-server'
 
 // ─── Rate limit: 10 req / min per IP ──────────────────────────────────────────
+// NOTE: in-memory — resets on cold starts and is not shared across serverless instances.
 const rateMap = new Map<string, { count: number; resetAt: number }>()
 const RATE_LIMIT = 10
 const RATE_WINDOW_MS = 60_000
@@ -42,50 +39,18 @@ const FilterSchema = z.object({
 })
 type FilterInput = z.infer<typeof FilterSchema>
 
-const WINDOW_DAYS = 30
 const TIMEOUT_MS = 20_000
+const MODEL = process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-4-6'
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 async function fetchEnrichedProducts(): Promise<EnrichedProduct[]> {
-  const windowStart = new Date(Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000)
-
-  const dbProducts = await prisma.product.findMany({
-    include: {
-      supplier: true,
-      stockLevel: true,
-      salesHistory: {
-        where: { date: { gte: windowStart } },
-        orderBy: { date: 'asc' },
-      },
-    },
-  })
-
-  const inputs: InventoryProduct[] = dbProducts.map((p) => ({
-    id: p.id,
-    name: p.name,
-    sku: p.sku,
-    category: p.category,
-    unitCost: p.unitCost,
-    unitPrice: p.unitPrice,
-    safetyStock: p.safetyStock,
-    currentStock: p.stockLevel?.currentQuantity ?? 0,
-    avgDailySales: p.salesHistory.reduce((s, h) => s + h.quantitySold, 0) / WINDOW_DAYS,
-    supplierLeadTimeDays: p.supplier.avgLeadTimeDays,
-    supplierReliabilityScore: p.supplier.reliabilityScore,
+  const { ranked, dbById } = await fetchRankedProducts()
+  return ranked.map((r) => ({
+    ...r,
+    category: categorizeProduct(r),
+    supplierName: dbById.get(r.id)!.supplier.name,
+    dailySales: [],
   }))
-
-  const ranked = rankProductsByUrgency(inputs)
-  const dbById = new Map(dbProducts.map((p) => [p.id, p]))
-
-  return ranked.map((r) => {
-    const db = dbById.get(r.id)!
-    return {
-      ...r,
-      category: categorizeProduct(r),
-      supplierName: db.supplier.name,
-      dailySales: [],
-    }
-  })
 }
 
 function applyFilter(products: EnrichedProduct[], filter: FilterInput): EnrichedProduct[] {
@@ -137,10 +102,115 @@ function summarizeProducts(products: EnrichedProduct[]): string {
     .join('\n')
 }
 
-// ─── Route handler ─────────────────────────────────────────────────────────────
+// ─── Module-level singletons (constructed once, reused across requests) ────────
 const client = new Anthropic()
 
+const tools: Anthropic.Tool[] = [
+  {
+    name: 'query_inventory',
+    description:
+      'Query the inventory database to answer questions about products, stock levels, and risk. Call this for any inventory-related question.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        product_name_contains: {
+          type: 'string',
+          description: 'Filter by product name (case-insensitive partial match)',
+        },
+        category: {
+          type: 'string',
+          description: 'Filter by product category (e.g. Electronics, Apparel)',
+        },
+        risk_type: {
+          type: 'string',
+          enum: ['stock_out', 'excess', 'late_supplier', 'all'],
+          description: 'Filter by risk category',
+        },
+        days_ahead: {
+          type: 'number',
+          description: 'Return only products that will stock out within this many days',
+        },
+        sort_by: {
+          type: 'string',
+          enum: ['urgency', 'name', 'stock'],
+          description: 'How to sort the results (default: urgency)',
+        },
+      },
+    },
+  },
+]
+
+const systemPrompt = `You are an inventory intelligence assistant for an operations team.
+You MUST answer inventory questions by calling the query_inventory tool — never answer from memory.
+If the question is not about inventory, stock levels, products, or suppliers, refuse politely without calling the tool.
+When you receive tool results, give a direct, plain-English answer in 2–4 sentences. Cite product names and numbers.`
+
+// ─── Route handler ─────────────────────────────────────────────────────────────
+async function runClaude(question: string): Promise<NextResponse> {
+  const step1 = await client.messages.create({
+    model: MODEL,
+    max_tokens: 512,
+    system: systemPrompt,
+    tools,
+    messages: [{ role: 'user', content: question }],
+  })
+
+  if (step1.stop_reason === 'tool_use') {
+    const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')!
+    const filterResult = FilterSchema.safeParse(toolUse.input)
+    const filter: FilterInput = filterResult.success ? filterResult.data : {}
+
+    const allProducts = await fetchEnrichedProducts()
+    const filtered = applyFilter(allProducts, filter)
+    const baseSum = summarizeProducts(filtered)
+    const summary = filterResult.success
+      ? baseSum
+      : `Note: the requested filter parameters could not be validated; showing top results by urgency instead.\n${baseSum}`
+
+    const step2 = await client.messages.create({
+      model: MODEL,
+      max_tokens: 512,
+      system: systemPrompt,
+      tools,
+      messages: [
+        { role: 'user', content: question },
+        { role: 'assistant', content: step1.content },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: toolUse.id, content: summary }],
+        },
+      ],
+    })
+
+    const textBlock = step2.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
+    const answer = textBlock?.text ?? 'I found the data but could not generate a summary.'
+
+    const rows = filtered.map((p) => ({
+      name: p.name,
+      sku: p.sku,
+      reason: p.reason,
+      stock: p.currentStock,
+      daysOfSupply: isFinite(p.daysOfSupply) ? Math.round(p.daysOfSupply) : null,
+    }))
+
+    return NextResponse.json({ answer, filter, rows, refusal: false })
+  }
+
+  // Claude answered without calling the tool — treat as a refusal
+  const textBlock = step1.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
+  const answer = textBlock?.text ?? 'I can only answer questions about your inventory data.'
+  return NextResponse.json({ answer, filter: {}, rows: [], refusal: true })
+}
+
 export async function POST(request: NextRequest) {
+  const supabase = createServerSupabaseClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
   const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
   if (!checkRateLimit(ip)) {
     return NextResponse.json({ error: 'Too many requests. Please wait a minute.' }, { status: 429 })
@@ -154,99 +224,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 })
   }
 
-  const tools: Anthropic.Tool[] = [
-    {
-      name: 'query_inventory',
-      description:
-        'Query the inventory database to answer questions about products, stock levels, and risk. Call this for any inventory-related question.',
-      input_schema: {
-        type: 'object' as const,
-        properties: {
-          product_name_contains: {
-            type: 'string',
-            description: 'Filter by product name (case-insensitive partial match)',
-          },
-          category: {
-            type: 'string',
-            description: 'Filter by product category (e.g. Electronics, Apparel)',
-          },
-          risk_type: {
-            type: 'string',
-            enum: ['stock_out', 'excess', 'late_supplier', 'all'],
-            description: 'Filter by risk category',
-          },
-          days_ahead: {
-            type: 'number',
-            description: 'Return only products that will stock out within this many days',
-          },
-          sort_by: {
-            type: 'string',
-            enum: ['urgency', 'name', 'stock'],
-            description: 'How to sort the results (default: urgency)',
-          },
-        },
-      },
-    },
-  ]
-
-  const systemPrompt = `You are an inventory intelligence assistant for an operations team.
-You MUST answer inventory questions by calling the query_inventory tool — never answer from memory.
-If the question is not about inventory, stock levels, products, or suppliers, refuse politely without calling the tool.
-When you receive tool results, give a direct, plain-English answer in 2–4 sentences. Cite product names and numbers.`
-
-  async function runClaude(): Promise<NextResponse> {
-    const step1 = await client.messages.create({
-      model: 'claude-sonnet-4-20250514',
-      max_tokens: 512,
-      system: systemPrompt,
-      tools,
-      messages: [{ role: 'user', content: question }],
-    })
-
-    if (step1.stop_reason === 'tool_use') {
-      const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')!
-      const filterResult = FilterSchema.safeParse(toolUse.input)
-      const filter: FilterInput = filterResult.success ? filterResult.data : {}
-
-      const allProducts = await fetchEnrichedProducts()
-      const filtered = applyFilter(allProducts, filter)
-      const summary = summarizeProducts(filtered)
-
-      const step2 = await client.messages.create({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 512,
-        system: systemPrompt,
-        tools,
-        messages: [
-          { role: 'user', content: question },
-          { role: 'assistant', content: step1.content },
-          {
-            role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: toolUse.id, content: summary }],
-          },
-        ],
-      })
-
-      const textBlock = step2.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
-      const answer = textBlock?.text ?? 'I found the data but could not generate a summary.'
-
-      const rows = filtered.map((p) => ({
-        name: p.name,
-        sku: p.sku,
-        reason: p.reason,
-        stock: p.currentStock,
-        daysOfSupply: isFinite(p.daysOfSupply) ? Math.round(p.daysOfSupply) : null,
-      }))
-
-      return NextResponse.json({ answer, filter, rows, refusal: false })
-    }
-
-    // Claude answered without calling the tool — treat as a refusal
-    const textBlock = step1.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
-    const answer = textBlock?.text ?? 'I can only answer questions about your inventory data.'
-    return NextResponse.json({ answer, filter: {}, rows: [], refusal: true })
-  }
-
   try {
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(
@@ -255,7 +232,7 @@ When you receive tool results, give a direct, plain-English answer in 2–4 sent
       ),
     )
 
-    return await Promise.race([runClaude(), timeoutPromise])
+    return await Promise.race([runClaude(question), timeoutPromise])
   } catch (err) {
     const msg = toErrorMessage(err)
     const isTimeout = msg.toLowerCase().includes('timed out')

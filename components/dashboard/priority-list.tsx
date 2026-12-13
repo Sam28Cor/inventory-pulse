@@ -27,13 +27,10 @@ export function PriorityList({ products, selectedId, onSelect }: PriorityListPro
   const filtered =
     activeTab === 'all' ? products : products.filter((p) => p.category === activeTab)
 
-  const counts = {
-    all: products.length,
-    'stock-out': products.filter((p) => p.category === 'stock-out').length,
-    excess: products.filter((p) => p.category === 'excess').length,
-    'late-supplier': products.filter((p) => p.category === 'late-supplier').length,
-    healthy: products.filter((p) => p.category === 'healthy').length,
-  }
+  const counts = products.reduce(
+    (acc, p) => { acc.all++; acc[p.category]++; return acc },
+    { all: 0, 'stock-out': 0, excess: 0, 'late-supplier': 0, healthy: 0 } as Record<TabValue, number>,
+  )
 
   return (
     <div className="flex flex-col h-full">

@@ -1,9 +1,16 @@
+'use client'
+
+import { useId } from 'react'
+
 interface SalesSparklineProps {
   data: number[]
   className?: string
 }
 
 export function SalesSparkline({ data, className }: SalesSparklineProps) {
+  const uid = useId()
+  const gradientId = `spark-fill-${uid}`
+
   if (data.length === 0) return null
 
   const H = 48
@@ -25,12 +32,12 @@ export function SalesSparkline({ data, className }: SalesSparklineProps) {
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.12" />
           <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <path d={areaPath} fill="url(#spark-fill)" />
+      <path d={areaPath} fill={`url(#${gradientId})`} />
       <path
         d={linePath}
         fill="none"

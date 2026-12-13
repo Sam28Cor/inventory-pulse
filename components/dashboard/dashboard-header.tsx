@@ -37,7 +37,6 @@ export function DashboardHeader({ userEmail, lastUpdatedAt }: DashboardHeaderPro
     const supabase = createClientSupabaseClient()
     await supabase.auth.signOut()
     router.push('/login')
-    router.refresh()
   }
 
   function handleRefresh() {
