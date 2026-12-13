@@ -81,22 +81,38 @@ Do not do these without explicit instruction:
 - Do not let the LLM write SQL. It returns structured filters only.
 
 
+## Supabase Client Split
+
+`lib/supabase.ts` — browser/client only (`createBrowserClient`). Import from client components.
+`lib/supabase-server.ts` — server only (`createServerClient` + `cookies()`). Import from Server Components and Route Handlers only. Never import from client components.
+
 ## Current State
 
 - [x] Project scaffolded
 - [x] CLAUDE.md created
 - [x] MCP servers connected
 - [x] Database schema + seed data
-- [ ] Business logic + tests
-- [ ] Auth + login
-- [ ] Priority view
-- [ ] Ask the data (Claude tool use)
-- [ ] Recommendation panel
-- [ ] UI polish
+- [x] Business logic + tests (88 tests, all passing)
+- [x] Auth + login (Supabase Auth, middleware protection)
+- [x] Priority view (Server Component, ranked by urgency, filter tabs, loading/empty/error states)
+- [x] Ask the data (`query_inventory` tool use, 10 req/min rate limit, 20s timeout, filter + rows in response)
+- [x] Recommendation panel (deterministic reorder formula + sparkline + "Copy recommendation" button)
+- [x] Dashboard header ("Last updated" timestamp + refresh button + sign out)
+- [x] UI polish (Instrument Serif + Geist Sans, blue accent, risk stripe badges)
 - [ ] Deployed to Vercel
 
 ## Next Steps
 
-Start with: "Phase 1 — create the Prisma schema and seed script."
-Phase 2 — build `/lib/inventory.ts` with pure business logic functions and full unit test coverage in `/lib/__tests__/inventory.test.ts`.
+Phase 4 — deploy to Vercel.
 
+1. Create a Vercel project linked to this repo.
+2. Set all env vars in Vercel dashboard:
+   - `NEXT_PUBLIC_SUPABASE_URL`
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY`
+   - `DATABASE_URL` (Supabase Postgres connection pooler URL)
+   - `DIRECT_URL` (Supabase Postgres direct URL for migrations)
+   - `ANTHROPIC_API_KEY`
+3. Run `pnpm tsx prisma/seed-user.ts` against the production Supabase instance to create the demo user (`ops@demo.nine67.com` / `DemoPass123!`).
+4. Run `pnpm prisma migrate deploy` or apply the migration SQL directly in Supabase Studio.
+5. Run `pnpm prisma db seed` to populate realistic product, supplier, and sales data.
