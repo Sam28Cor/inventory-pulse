@@ -90,14 +90,17 @@ If the question is not about inventory, stock levels, products, or suppliers, re
 When you receive tool results, give a direct, plain-English answer in 2–4 sentences. Cite product names and numbers.`
 
 // ─── Route handler ─────────────────────────────────────────────────────────────
-async function runClaude(question: string): Promise<NextResponse> {
-  const step1 = await client.messages.create({
-    model: MODEL,
-    max_tokens: 512,
-    system: systemPrompt,
-    tools,
-    messages: [{ role: 'user', content: question }],
-  })
+async function runClaude(question: string, signal: AbortSignal): Promise<NextResponse> {
+  const step1 = await client.messages.create(
+    {
+      model: MODEL,
+      max_tokens: 512,
+      system: systemPrompt,
+      tools,
+      messages: [{ role: 'user', content: question }],
+    },
+    { signal },
+  )
 
   if (step1.stop_reason === 'tool_use') {
     const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')
@@ -114,20 +117,23 @@ async function runClaude(question: string): Promise<NextResponse> {
       ? baseSum
       : `Note: the requested filter parameters could not be validated; showing top results by urgency instead.\n${baseSum}`
 
-    const step2 = await client.messages.create({
-      model: MODEL,
-      max_tokens: 512,
-      system: systemPrompt,
-      tools,
-      messages: [
-        { role: 'user', content: question },
-        { role: 'assistant', content: step1.content },
-        {
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: toolUse.id, content: summary }],
-        },
-      ],
-    })
+    const step2 = await client.messages.create(
+      {
+        model: MODEL,
+        max_tokens: 512,
+        system: systemPrompt,
+        tools,
+        messages: [
+          { role: 'user', content: question },
+          { role: 'assistant', content: step1.content },
+          {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: toolUse.id, content: summary }],
+          },
+        ],
+      },
+      { signal },
+    )
 
     const textBlock = step2.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
     const answer = textBlock?.text ?? 'I found the data but could not generate a summary.'
@@ -177,18 +183,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 })
   }
 
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(
-        () => reject(new Error('The request timed out. Please try again.')),
-        TIMEOUT_MS,
-      ),
-    )
-
-    return await Promise.race([runClaude(question), timeoutPromise])
+    const result = await runClaude(question, controller.signal)
+    clearTimeout(timeoutId)
+    return result
   } catch (err) {
-    const msg = toErrorMessage(err)
-    const isTimeout = msg.toLowerCase().includes('timed out')
-    return NextResponse.json({ error: msg }, { status: isTimeout ? 504 : 500 })
+    clearTimeout(timeoutId)
+    if (controller.signal.aborted) {
+      return NextResponse.json({ error: 'The request timed out. Please try again.' }, { status: 504 })
+    }
+    return NextResponse.json({ error: toErrorMessage(err) }, { status: 500 })
   }
 }
