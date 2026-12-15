@@ -29,9 +29,7 @@
     --risk-low: 45 93% 47%;
     --status-healthy: 142 76% 36%;
   }
-}
 
-@layer base {
   * {
     @apply border-border;
   }
