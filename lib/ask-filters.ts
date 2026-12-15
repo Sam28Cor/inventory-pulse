@@ -53,7 +53,7 @@ export function summarizeProducts(products: EnrichedProduct[]): string {
   return products
     .map(
       (p, i) =>
-        `${i + 1}. ${p.name} (${p.sku}): ${Math.round(p.daysOfSupply)} days supply, ${p.stockOutRisk} risk, reorder qty ${p.reorderQuantity}. ${p.reason}`,
+        `${i + 1}. ${p.name} (${p.sku}): ${isFinite(p.daysOfSupply) ? `${Math.round(p.daysOfSupply)} days` : '∞'} supply, ${p.stockOutRisk} risk, reorder qty ${p.reorderQuantity}. ${p.reason}`,
     )
     .join('\n')
 }

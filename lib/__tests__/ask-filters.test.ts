@@ -242,7 +242,7 @@ describe('summarizeProducts', () => {
     const output = summarizeProducts([p])
     expect(output).toContain('Wireless Charging Pad')
     expect(output).toContain('ELE-0042')
-    expect(output).toContain('2 days supply')   // Math.round(1.7) = 2
+    expect(output).toContain('2 days supply')   // isFinite(1.7) → Math.round(1.7) = 2
     expect(output).toContain('critical risk')
     expect(output).toContain('reorder qty 150')
     expect(output).toContain('1 day of supply left')
@@ -251,6 +251,12 @@ describe('summarizeProducts', () => {
   it('rounds daysOfSupply to the nearest integer in the summary', () => {
     const p = makeProduct({ daysOfSupply: 14.6 })
     expect(summarizeProducts([p])).toContain('15 days supply')
+  })
+
+  it('renders ∞ supply for products with Infinity daysOfSupply (zero sales)', () => {
+    const p = makeProduct({ daysOfSupply: Number.POSITIVE_INFINITY })
+    expect(summarizeProducts([p])).toContain('∞ supply')
+    expect(summarizeProducts([p])).not.toContain('Infinity')
   })
 
   it('formats multiple products as separate numbered lines', () => {
