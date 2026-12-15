@@ -100,7 +100,10 @@ async function runClaude(question: string): Promise<NextResponse> {
   })
 
   if (step1.stop_reason === 'tool_use') {
-    const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')!
+    const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')
+    if (!toolUse) {
+      return NextResponse.json({ error: 'Unexpected API response.' }, { status: 500 })
+    }
     const filterResult = FilterSchema.safeParse(toolUse.input)
     const filter: FilterInput = filterResult.success ? filterResult.data : {}
 
