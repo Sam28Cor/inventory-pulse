@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { DashboardHeader } from './dashboard-header'
 import { PriorityList } from './priority-list'
 import { RecommendationPanel } from './recommendation-panel'
@@ -17,10 +17,19 @@ interface DashboardShellProps {
 export function DashboardShell({ products, userEmail, lastUpdatedAt }: DashboardShellProps) {
   const [selected, setSelected] = useState<EnrichedProduct | null>(products[0] ?? null)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [isMobile, setIsMobile] = useState(false)
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1023px)')
+    setIsMobile(mq.matches)
+    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches)
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }, [])
 
   function handleSelect(product: EnrichedProduct) {
     setSelected(product)
-    if (window.innerWidth < 1024) {
+    if (isMobile) {
       setSheetOpen(true)
     }
   }
