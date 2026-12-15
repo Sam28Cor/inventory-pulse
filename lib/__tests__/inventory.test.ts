@@ -4,7 +4,9 @@ import {
   calculateStockOutRisk,
   calculateReorderQuantity,
   rankProductsByUrgency,
+  categorizeProduct,
   type InventoryProduct,
+  type RankedProduct,
 } from '../inventory'
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
@@ -238,5 +240,85 @@ describe('rankProductsByUrgency', () => {
     const original = products.map((p) => p.id)
     rankProductsByUrgency(products)
     expect(products.map((p) => p.id)).toEqual(original)
+  })
+})
+
+// ─── categorizeProduct ────────────────────────────────────────────────────────
+
+function makeRankedProduct(overrides: Partial<RankedProduct> = {}): RankedProduct {
+  return {
+    ...makeProduct(),
+    daysOfSupply: 30,
+    stockOutRisk: 'low',
+    reorderQuantity: 0,
+    urgencyScore: 10,
+    reason: 'healthy buffer',
+    ...overrides,
+  }
+}
+
+describe('categorizeProduct', () => {
+  it('returns stock-out for critical risk', () => {
+    expect(categorizeProduct(makeRankedProduct({ stockOutRisk: 'critical', daysOfSupply: 5 }))).toBe('stock-out')
+  })
+
+  it('returns stock-out for high risk', () => {
+    expect(categorizeProduct(makeRankedProduct({ stockOutRisk: 'high', daysOfSupply: 9 }))).toBe('stock-out')
+  })
+
+  it('returns excess when daysOfSupply exceeds 60 and risk is low', () => {
+    expect(categorizeProduct(makeRankedProduct({ stockOutRisk: 'low', daysOfSupply: 90 }))).toBe('excess')
+  })
+
+  it('returns late-supplier when reliability < 0.7 and lead time > 14', () => {
+    expect(
+      categorizeProduct(
+        makeRankedProduct({
+          stockOutRisk: 'low',
+          daysOfSupply: 15,
+          supplierReliabilityScore: 0.6,
+          supplierLeadTimeDays: 20,
+        }),
+      ),
+    ).toBe('late-supplier')
+  })
+
+  it('returns healthy for a low-risk product with reliable supplier and normal stock', () => {
+    expect(
+      categorizeProduct(
+        makeRankedProduct({
+          stockOutRisk: 'low',
+          daysOfSupply: 30,
+          supplierReliabilityScore: 0.95,
+          supplierLeadTimeDays: 7,
+        }),
+      ),
+    ).toBe('healthy')
+  })
+
+  it('stock-out takes priority over late-supplier', () => {
+    expect(
+      categorizeProduct(
+        makeRankedProduct({
+          stockOutRisk: 'critical',
+          daysOfSupply: 5,
+          supplierReliabilityScore: 0.5,
+          supplierLeadTimeDays: 20,
+        }),
+      ),
+    ).toBe('stock-out')
+  })
+
+  it('does not flag late-supplier when reliability is exactly 0.7', () => {
+    expect(
+      categorizeProduct(
+        makeRankedProduct({
+          stockOutRisk: 'low',
+          daysOfSupply: 15,
+          supplierReliabilityScore: 0.7,
+          supplierLeadTimeDays: 20,
+        }),
+      ),
+    ).toBe('healthy')
   })
 })

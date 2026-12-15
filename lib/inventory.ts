@@ -57,27 +57,46 @@ function computeUrgencyScore(
   return riskBase + daysUrgency * 10 + reliabilityPenalty * 5
 }
 
+function pluralDays(n: number): string {
+  return n === 1 ? '1 day' : `${n} days`
+}
+
 function buildReason(
   risk: StockOutRisk,
   daysOfSupply: number,
   supplierLeadTimeDays: number,
   reliabilityScore: number,
 ): string {
-  const days = isFinite(daysOfSupply) ? Math.round(daysOfSupply).toString() : '∞'
+  const d = isFinite(daysOfSupply) ? pluralDays(Math.round(daysOfSupply)) : '∞ days'
   const unreliable = reliabilityScore < 0.7
 
   switch (risk) {
     case 'critical':
-      return `${days} days of supply left — will stock out before the ${supplierLeadTimeDays}-day supplier delivery arrives`
+      return `${d} of supply left — will stock out before the ${supplierLeadTimeDays}-day supplier delivery arrives`
     case 'high':
-      return `${days} days of supply; dangerously close to the ${supplierLeadTimeDays}-day lead time${unreliable ? ' with an unreliable supplier' : ''}`
+      return `${d} of supply; dangerously close to the ${supplierLeadTimeDays}-day lead time${unreliable ? ' with an unreliable supplier' : ''}`
     case 'medium':
-      return `${days} days of supply; monitor — supplier lead time is ${supplierLeadTimeDays} days${unreliable ? ' and reliability is low' : ''}`
+      return `${d} of supply; monitor — supplier lead time is ${supplierLeadTimeDays} days${unreliable ? ' and reliability is low' : ''}`
     case 'low':
       if (!isFinite(daysOfSupply)) return 'No sales recorded — stock level cannot be evaluated'
-      if (daysOfSupply > 60) return `${days} days of supply — excess stock may be tying up capital`
-      return `${days} days of supply; healthy buffer above the ${supplierLeadTimeDays}-day lead time`
+      if (daysOfSupply > 60) return `${d} of supply — excess stock may be tying up capital`
+      return `${d} of supply; healthy buffer above the ${supplierLeadTimeDays}-day lead time`
   }
+}
+
+export type ProductCategory = 'stock-out' | 'excess' | 'late-supplier' | 'healthy'
+
+export function categorizeProduct(p: RankedProduct): ProductCategory {
+  if (p.stockOutRisk === 'critical' || p.stockOutRisk === 'high') return 'stock-out'
+  if (p.daysOfSupply > 60) return 'excess'
+  if (p.supplierReliabilityScore < 0.7 && p.supplierLeadTimeDays > 14) return 'late-supplier'
+  return 'healthy'
+}
+
+export interface EnrichedProduct extends RankedProduct {
+  category: ProductCategory
+  supplierName: string
+  dailySales: number[]
 }
 
 export function rankProductsByUrgency(products: InventoryProduct[]): RankedProduct[] {
