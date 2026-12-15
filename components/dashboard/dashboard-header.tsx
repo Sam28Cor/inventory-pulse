@@ -6,7 +6,7 @@ import { createClientSupabaseClient } from '@/lib/supabase'
 
 interface DashboardHeaderProps {
   userEmail: string
-  lastUpdatedAt: string
+  lastUpdatedAt: string | null
 }
 
 function RefreshIcon() {
@@ -33,6 +33,10 @@ function RefreshIcon() {
 export function DashboardHeader({ userEmail, lastUpdatedAt }: DashboardHeaderProps) {
   const router = useRouter()
 
+  const formattedTime = lastUpdatedAt
+    ? new Date(lastUpdatedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: true })
+    : 'Unknown'
+
   async function handleSignOut() {
     const supabase = createClientSupabaseClient()
     await supabase.auth.signOut()
@@ -48,7 +52,7 @@ export function DashboardHeader({ userEmail, lastUpdatedAt }: DashboardHeaderPro
       <span className="font-display text-xl tracking-tight select-none">inventory-pulse</span>
 
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="hidden sm:inline">Last updated: {lastUpdatedAt}</span>
+        <span className="hidden sm:inline">Last updated: {formattedTime}</span>
         <Button
           variant="ghost"
           size="sm"

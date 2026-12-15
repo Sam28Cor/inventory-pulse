@@ -40,9 +40,7 @@ export default async function DashboardPage() {
     .filter((d): d is Date => d != null)
     .reduce<Date | null>((latest, d) => (latest === null || d > latest ? d : latest), null)
 
-  const lastUpdatedAt = latestStockUpdate
-    ? latestStockUpdate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-    : 'Unknown'
+  const lastUpdatedAt = latestStockUpdate?.toISOString() ?? null
 
   return <DashboardShell products={products} userEmail={user.email ?? ''} lastUpdatedAt={lastUpdatedAt} />
 }

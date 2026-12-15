@@ -11,7 +11,7 @@ import type { EnrichedProduct } from '@/lib/inventory'
 interface DashboardShellProps {
   products: EnrichedProduct[]
   userEmail: string
-  lastUpdatedAt: string
+  lastUpdatedAt: string | null
 }
 
 export function DashboardShell({ products, userEmail, lastUpdatedAt }: DashboardShellProps) {
