@@ -549,3 +549,166 @@ NODE_OPTIONS='--require=./vitest-crypto-polyfill.cjs' pnpm vitest run
 ```
 
 The lesson: when a test runner crashes before any test file loads, the failure is in the runner's own startup path — `setupFiles` and `globalSetup` are powerless. Look at the stack trace for which module is crashing, trace it to the point of failure, and patch at the process level (`--require`, `--import`) rather than inside the test framework lifecycle.
+
+---
+
+## 14. `Math.round(Infinity)` produced `"Infinity days supply"` in the LLM context
+
+**When:** Phase 3 code review — `lib/ask-filters.ts`
+
+**What I asked for:** A `summarizeProducts` function that serialises a filtered product list into a plain-English string to pass back to Claude as a tool result.
+
+**What I got:**
+
+```ts
+`${i + 1}. ${p.name} (${p.sku}): ${Math.round(p.daysOfSupply)} days supply, ...`
+```
+
+**What was wrong:** `daysOfSupply` is `Infinity` for products with zero recorded sales — the formula is `currentStock / avgDailySales`, and dividing by zero gives `Infinity`. `Math.round(Infinity)` returns `Infinity`, so the string sent to Claude contained `"Infinity days supply"` for those products. Claude received nonsense data with no indication that it was a zero-sales edge case.
+
+The model generated the happy-path format without considering what happens when the denominator is zero — the same failure mode as entries 1 and 8.
+
+**What I did instead:** Guarded with `isFinite` before rounding:
+
+```ts
+`${isFinite(p.daysOfSupply) ? `${Math.round(p.daysOfSupply)} days` : '∞'} supply`
+```
+
+Added a regression test asserting the output contains `'∞ supply'` and does not contain `'Infinity'` for `Number.POSITIVE_INFINITY` inputs.
+
+The lesson: any value derived from a division should be treated as potentially `Infinity` before being stringified. `Math.round` and `.toFixed` both pass `Infinity` through as the string `"Infinity"` — no error is thrown, so the bug is invisible at runtime.
+
+---
+
+## 15. Rate limiter was bypassable via spoofed IP, and silent in serverless
+
+**When:** Phase 3 code review — `app/api/ask/route.ts`
+
+**What I asked for:** A per-IP rate limit of 10 requests per minute on the `/api/ask` route to protect against runaway Claude API spend.
+
+**What I got:**
+
+```ts
+const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
+```
+
+**What was wrong:** Two separate problems:
+
+1. **Spoofable key.** `x-forwarded-for` is a client-controlled header. Any caller can set `x-forwarded-for: 1.2.3.4` and effectively rotate their rate-limit identity on every request. The leftmost entry is the one the client supplied; it cannot be trusted.
+
+2. **Ineffective in serverless.** The rate map is a module-level `Map` that lives in the Node.js process. Each Vercel serverless function instance has its own map, and cold starts reset it. Under any real load, requests are distributed across instances and the limit is never actually enforced.
+
+**What I did instead:**
+
+For the IP issue: replaced the leftmost `x-forwarded-for` read with `x-real-ip` (set by Vercel's infrastructure layer, not reachable by the client), falling back to the rightmost `x-forwarded-for` entry which Vercel appends:
+
+```ts
+const ip =
+  request.headers.get('x-real-ip') ??
+  request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() ??
+  'unknown'
+```
+
+For the serverless gap: added a Phase 4 checklist item in `CLAUDE.md` to replace the in-memory store with Upstash Redis or a Supabase counter before any public access is granted. The in-memory limiter is acceptable for single-instance dev; it must not ship to production without a distributed backend.
+
+The lesson: `x-forwarded-for[0]` is user input. Only the entry injected by your own infrastructure (the rightmost on Vercel, or `x-real-ip`) can be trusted for security decisions. And in-memory rate limiters are only as good as the process boundary — in serverless, that boundary resets constantly.
+
+---
+
+## 16. Non-null assertion on `toolUse` would throw inside the error handler
+
+**When:** Phase 3 code review — `app/api/ask/route.ts`
+
+**What I asked for:** A two-turn Claude conversation: first turn requests a tool call, second turn receives tool results and generates an answer.
+
+**What I got:**
+
+```ts
+if (step1.stop_reason === 'tool_use') {
+  const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')!
+  const filterResult = FilterSchema.safeParse(toolUse.input)
+```
+
+**What was wrong:** `stop_reason === 'tool_use'` does not strictly guarantee that a `ToolUseBlock` is present in `content` — a malformed or unexpected API response could satisfy the condition without including the block. The `!` non-null assertion would then throw a `TypeError: Cannot read properties of undefined` inside the outer `try/catch`, which would return a 500 with a useless stack-trace message rather than a readable error.
+
+**What I did instead:** Removed the assertion and added an explicit guard:
+
+```ts
+const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')
+if (!toolUse) {
+  return NextResponse.json({ error: 'Unexpected API response.' }, { status: 500 })
+}
+```
+
+The lesson: non-null assertions on API responses paper over defensive programming. When the value comes from an external service, treat `find()` returning `undefined` as a real possibility and handle it explicitly with a readable error.
+
+---
+
+## 17. `window.innerWidth` was a point-in-time snapshot, not a reactive signal
+
+**When:** Phase 3 code review — `components/dashboard/dashboard-shell.tsx`
+
+**What I asked for:** On narrow viewports, selecting a product row should open a bottom Sheet; on wide viewports, the recommendation panel is visible inline and the Sheet should not open.
+
+**What I got:**
+
+```ts
+function handleSelect(product: EnrichedProduct) {
+  setSelected(product)
+  if (window.innerWidth < 1024) {
+    setSheetOpen(true)
+  }
+}
+```
+
+**What was wrong:** `window.innerWidth` is read once at the moment the user clicks. If the user opens the app on a narrow window, selects a product (Sheet opens), resizes to a wide viewport, and then selects another product, `window.innerWidth` is now ≥ 1024 — but the Sheet from the previous selection is still open. Subsequent row clicks in a wide viewport with a stale open Sheet would not re-trigger `setSheetOpen(true)`, leaving the UI in an inconsistent state. Conversely, if a user resized from wide to narrow between selections, the Sheet would not open because `isMobile` was captured as `false`.
+
+**What I did instead:** Replaced the point-in-time read with a `matchMedia` listener that tracks the breakpoint reactively:
+
+```ts
+const [isMobile, setIsMobile] = useState(false)
+
+useEffect(() => {
+  const mq = window.matchMedia('(max-width: 1023px)')
+  setIsMobile(mq.matches)
+  const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches)
+  mq.addEventListener('change', handler)
+  return () => mq.removeEventListener('change', handler)
+}, [])
+
+function handleSelect(product: EnrichedProduct) {
+  setSelected(product)
+  if (isMobile) setSheetOpen(true)
+}
+```
+
+`isMobile` now updates whenever the viewport crosses the `lg` breakpoint (1023px), so `handleSelect` always reads the current state rather than the state at the time of the previous click.
+
+The lesson: `window.innerWidth` is not reactive. Any conditional behaviour that must respond correctly after a resize should be driven by a `matchMedia` listener (or a hook that wraps one), not a one-time read inside an event handler.
+
+---
+
+## 18. Three cosmetic issues caught in code review
+
+**When:** Phase 3 code review — `components/ui/sheet.tsx`, `app/globals.css`, `components/ui/tabs.tsx`
+
+These were minor nits with no functional impact, bundled here for completeness.
+
+**Double space in `SheetOverlay` class string (`sheet.tsx`):**
+
+```ts
+"fixed inset-0 z-50 bg-black/80  data-[state=open]:animate-in ..."
+//                             ^^
+```
+
+A stray extra space between `bg-black/80` and `data-[state=open]` — harmless to the browser but inconsistent. Removed.
+
+**Two separate `@layer base` blocks in `globals.css`:**
+
+The CSS variables (`:root { ... }`) and the base element styles (`* { @apply border-border }`, `body { ... }`) were in separate `@layer base` declarations. Valid CSS, but needlessly split. Merged into one block.
+
+**Unused `tabs.tsx` primitive:**
+
+`components/ui/tabs.tsx` was scaffolded as a shadcn primitive but never imported. `PriorityList` uses plain `<button>` elements for its filter tabs rather than the Tabs primitive. Confirmed zero importers with `grep`, then deleted the file to remove dead code from the bundle.
+
+The lesson: generated scaffolding sometimes adds components "in case they're needed". Any file that is not imported is dead weight — verify with a grep before shipping.
