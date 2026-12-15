@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 import { categorizeProduct, type EnrichedProduct } from '@/lib/inventory'
-import { fetchRankedProducts } from '@/lib/inventory-data'
+import { fetchRankedProducts, requireDbRecord } from '@/lib/inventory-data'
 import { FilterSchema, applyFilter, summarizeProducts, type FilterInput } from '@/lib/ask-filters'
 import { toErrorMessage } from '@/lib/errors'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
@@ -41,7 +41,7 @@ async function fetchEnrichedProducts(): Promise<EnrichedProduct[]> {
   return ranked.map((r) => ({
     ...r,
     category: categorizeProduct(r),
-    supplierName: dbById.get(r.id)!.supplier.name,
+    supplierName: requireDbRecord(dbById, r.id).supplier.name,
     dailySales: [],
   }))
 }

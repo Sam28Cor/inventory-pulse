@@ -36,3 +36,9 @@ export async function fetchRankedProducts() {
 
   return { ranked, dbById, windowStart }
 }
+
+export function requireDbRecord<T>(map: Map<string, T>, id: string): T {
+  const record = map.get(id)
+  if (!record) throw new Error(`Invariant violated: ranked product ${id} not found in DB map`)
+  return record
+}

@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
 import { categorizeProduct, type EnrichedProduct } from '@/lib/inventory'
-import { fetchRankedProducts, WINDOW_DAYS } from '@/lib/inventory-data'
+import { fetchRankedProducts, WINDOW_DAYS, requireDbRecord } from '@/lib/inventory-data'
 import { DashboardShell } from '@/components/dashboard/dashboard-shell'
 
 export default async function DashboardPage() {
@@ -14,7 +14,7 @@ export default async function DashboardPage() {
   const { ranked, dbById, windowStart } = await fetchRankedProducts()
 
   const products: EnrichedProduct[] = ranked.map((r) => {
-    const db = dbById.get(r.id)!
+    const db = requireDbRecord(dbById, r.id)
 
     // Build sparse sales map → 30-element dense array (oldest first, today last)
     const salesByDate = new Map<string, number>()
