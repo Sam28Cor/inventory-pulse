@@ -902,8 +902,6 @@ The lesson: `!` is a promise to the type checker, not to future readers. When th
 
 **What was wrong:** `router.refresh()` causes Next.js to re-run the Server Component and stream new RSC payload to the client. React reconciles the new `products` prop into `DashboardShell`. But `useState` only initializes once — on mount. The `selected` state still held a reference to the stale `EnrichedProduct` object from before the refresh. The list reflected new data; the panel showed old data.
 
-The model generated the refresh handler correctly but missed that the downstream `useState` needed to stay in sync with the incoming prop.
-
 **What I did instead:** Added a `useEffect` that re-syncs `selected` whenever `products` changes:
 
 ```tsx
@@ -918,7 +916,7 @@ useEffect(() => {
 
 This preserves the user's selection by id across refreshes, falls back to the first product if the previously selected product is no longer in the list, and handles the empty-list case.
 
-The lesson: `router.refresh()` changes props, not state. Any client `useState` derived from a server-provided prop needs a `useEffect([prop])` sync if it must stay up-to-date after refresh. The pattern is: initialize state from prop, then keep a sync effect so subsequent prop changes don't leave stale state behind.
+The lesson: `router.refresh()` changes props, not state. Any client `useState` derived from a server-provided prop needs a `useEffect([prop])` sync to stay current after refresh.
 
 ---
 
@@ -965,8 +963,6 @@ Timed out fetching a new connection from the connection pool.
 ```
 
 **What was wrong:** `DATABASE_URL` pointed to Supabase's PgBouncer transaction-mode pooler (port 6543, `connection_limit=1`). In production, this is correct — serverless functions are short-lived and transaction mode works. In development, Next.js dev server keeps a long-lived Prisma singleton. When `router.refresh()` fires, it opens a second database request while the first is still active. PgBouncer enforces `connection_limit=1` and the second request times out after 10 seconds — landing on the error boundary every time the user clicks refresh.
-
-The model's original `lib/prisma.ts` was a standard singleton pattern and did not account for the dev/prod difference in connection mode.
 
 **What I did instead:** Added a dev-only branch in `createPrismaClient` that uses `DIRECT_URL` (Supabase session-mode pooler, port 5432, no connection limit) instead of `DATABASE_URL`:
 
