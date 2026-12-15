@@ -8,7 +8,9 @@ import { toErrorMessage } from '@/lib/errors'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
 
 // ─── Rate limit: 10 req / min per IP ──────────────────────────────────────────
-// NOTE: in-memory — resets on cold starts and is not shared across serverless instances.
+// NOTE: in-memory store — not shared across serverless instances and resets on
+// cold starts. Effective for single-instance dev; replace with Upstash Redis or
+// a Supabase counter before allowing public access in production (Phase 4).
 const rateMap = new Map<string, { count: number; resetAt: number }>()
 const RATE_LIMIT = 10
 const RATE_WINDOW_MS = 60_000
@@ -153,7 +155,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown'
+  // x-real-ip is set by Vercel's infrastructure and cannot be spoofed by clients.
+  // Falling back to the rightmost x-forwarded-for entry (Vercel appends the real
+  // client IP there); leftmost is client-controlled and must not be trusted.
+  const ip =
+    request.headers.get('x-real-ip') ??
+    request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() ??
+    'unknown'
   if (!checkRateLimit(ip)) {
     return NextResponse.json({ error: 'Too many requests. Please wait a minute.' }, { status: 429 })
   }

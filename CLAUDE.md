@@ -116,3 +116,4 @@ Phase 4 — deploy to Vercel.
 3. Run `pnpm tsx prisma/seed-user.ts` against the production Supabase instance to create the demo user (`ops@demo.nine67.com` / `DemoPass123!`).
 4. Run `pnpm prisma migrate deploy` or apply the migration SQL directly in Supabase Studio.
 5. Run `pnpm prisma db seed` to populate realistic product, supplier, and sales data.
+6. **Before allowing public access:** replace the in-memory rate limiter in `app/api/ask/route.ts` with a distributed store (Upstash Redis or a Supabase counter table). The current limiter resets on cold starts and is not shared across serverless instances.
