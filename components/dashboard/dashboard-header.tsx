@@ -49,7 +49,7 @@ export function DashboardHeader({ userEmail, lastUpdatedAt }: DashboardHeaderPro
 
   return (
     <header className="h-14 border-b bg-card flex items-center px-6 gap-4 flex-shrink-0 z-10">
-      <span className="font-display text-xl tracking-tight select-none">inventory-pulse</span>
+      <span className="font-display text-xl tracking-tight select-none">Inventory-pulse</span>
 
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span className="hidden sm:inline" suppressHydrationWarning>Last updated: {formattedTime}</span>

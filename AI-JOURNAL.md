@@ -889,3 +889,96 @@ export function requireDbRecord<T>(map: Map<string, T>, id: string): T {
 Both call sites now use `requireDbRecord(dbById, r.id)`. If the invariant breaks, the error message names the product ID and the violated assumption — not a generic `TypeError`.
 
 The lesson: `!` is a promise to the type checker, not to future readers. When the safety of a lookup depends on a data-flow invariant (both values come from the same query), extract a helper that makes the invariant explicit and throws a meaningful error on failure. The `!` operator should be reserved for situations where the type system is simply wrong about nullability, not for suppressing a lookup that could genuinely fail.
+
+---
+
+## 24. `router.refresh()` re-fetches server data but does not reset client `useState`
+
+**When:** Post-merge runtime testing — clicking the refresh button in `DashboardHeader`
+
+**What I asked for:** After `router.refresh()`, the recommendation panel should update to show the refreshed product data.
+
+**What I got:** The panel stayed frozen on the originally selected product, even though the priority list updated correctly with fresh data.
+
+**What was wrong:** `router.refresh()` causes Next.js to re-run the Server Component and stream new RSC payload to the client. React reconciles the new `products` prop into `DashboardShell`. But `useState` only initializes once — on mount. The `selected` state still held a reference to the stale `EnrichedProduct` object from before the refresh. The list reflected new data; the panel showed old data.
+
+The model generated the refresh handler correctly but missed that the downstream `useState` needed to stay in sync with the incoming prop.
+
+**What I did instead:** Added a `useEffect` that re-syncs `selected` whenever `products` changes:
+
+```tsx
+useEffect(() => {
+  setSelected(prev =>
+    prev
+      ? (products.find(p => p.id === prev.id) ?? products[0] ?? null)
+      : (products[0] ?? null),
+  )
+}, [products])
+```
+
+This preserves the user's selection by id across refreshes, falls back to the first product if the previously selected product is no longer in the list, and handles the empty-list case.
+
+The lesson: `router.refresh()` changes props, not state. Any client `useState` derived from a server-provided prop needs a `useEffect([prop])` sync if it must stay up-to-date after refresh. The pattern is: initialize state from prop, then keep a sync effect so subsequent prop changes don't leave stale state behind.
+
+---
+
+## 25. The error boundary Retry button cleared the error UI but immediately re-triggered it
+
+**When:** Post-merge runtime testing — clicking "Retry" on the dashboard error page
+
+**What I asked for:** An error boundary that lets the user retry after a failed data fetch.
+
+**What I got:**
+
+```tsx
+function handleRetry() {
+  reset()
+}
+```
+
+**What was wrong:** `reset()` is Next.js's error boundary reset — it unmounts the error UI and re-mounts the failed subtree. But it does not re-run the Server Component or re-fetch data. The same stale RSC payload is used. If the server data fetch threw an error, the boundary clears and immediately re-throws the same error from the same payload — an infinite loop of clearing and re-triggering.
+
+**What I did instead:**
+
+```tsx
+function handleRetry() {
+  router.refresh()
+  reset()
+}
+```
+
+`router.refresh()` tells Next.js to re-run the Server Component and produce fresh RSC payload. `reset()` clears the error boundary so the new payload can render. Both calls are needed: `refresh()` alone leaves the error UI in place; `reset()` alone replays the broken payload.
+
+The lesson: `reset()` and `router.refresh()` solve different halves of the error-recovery problem. `reset()` clears the client error state; `router.refresh()` replaces the server payload that caused it. For a data-fetch error boundary to actually recover, both must be called — `refresh()` first to queue new data, then `reset()` to allow it to render.
+
+---
+
+## 26. Prisma used the PgBouncer connection pooler in development, causing concurrent-request timeouts
+
+**When:** Post-merge runtime testing — clicking the refresh button in `DashboardHeader` triggered a second concurrent database request
+
+**What I got (error on screen):**
+
+```
+Timed out fetching a new connection from the connection pool.
+(Current connection pool timeout: 10, connection limit: 1)
+```
+
+**What was wrong:** `DATABASE_URL` pointed to Supabase's PgBouncer transaction-mode pooler (port 6543, `connection_limit=1`). In production, this is correct — serverless functions are short-lived and transaction mode works. In development, Next.js dev server keeps a long-lived Prisma singleton. When `router.refresh()` fires, it opens a second database request while the first is still active. PgBouncer enforces `connection_limit=1` and the second request times out after 10 seconds — landing on the error boundary every time the user clicks refresh.
+
+The model's original `lib/prisma.ts` was a standard singleton pattern and did not account for the dev/prod difference in connection mode.
+
+**What I did instead:** Added a dev-only branch in `createPrismaClient` that uses `DIRECT_URL` (Supabase session-mode pooler, port 5432, no connection limit) instead of `DATABASE_URL`:
+
+```ts
+function createPrismaClient() {
+  if (process.env.NODE_ENV !== 'production' && process.env.DIRECT_URL) {
+    return new PrismaClient({ datasources: { db: { url: process.env.DIRECT_URL } } })
+  }
+  return new PrismaClient()
+}
+```
+
+Production continues to use the transaction-mode pooler via `DATABASE_URL`. Development uses the session-mode URL which supports concurrent persistent connections.
+
+The lesson: `connection_limit=1` on a PgBouncer transaction-mode pooler is correct for serverless functions (each invocation is independent) but pathological for a local dev server (concurrent requests share one process). The `DATABASE_URL` / `DIRECT_URL` split in Prisma exists precisely for this: use the pooler in prod, bypass it in dev. If `router.refresh()` causes connection pool errors in development, the fix is a URL split, not a retry loop or longer timeout.

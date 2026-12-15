@@ -20,6 +20,14 @@ export function DashboardShell({ products, userEmail, lastUpdatedAt }: Dashboard
   const [isMobile, setIsMobile] = useState(false)
 
   useEffect(() => {
+    setSelected(prev =>
+      prev
+        ? (products.find(p => p.id === prev.id) ?? products[0] ?? null)
+        : (products[0] ?? null),
+    )
+  }, [products])
+
+  useEffect(() => {
     const mq = window.matchMedia('(max-width: 1023px)')
     setIsMobile(mq.matches)
     const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches)
