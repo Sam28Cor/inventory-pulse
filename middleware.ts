@@ -31,7 +31,7 @@ export async function middleware(request: NextRequest) {
 
   const isPublic =
     pathname.startsWith('/login') ||
-    pathname.startsWith('/api/health') ||
+    pathname.startsWith('/api/') ||
     pathname.startsWith('/_next') ||
     pathname.startsWith('/favicon')
 
