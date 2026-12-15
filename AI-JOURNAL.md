@@ -712,3 +712,180 @@ The CSS variables (`:root { ... }`) and the base element styles (`* { @apply bor
 `components/ui/tabs.tsx` was scaffolded as a shadcn primitive but never imported. `PriorityList` uses plain `<button>` elements for its filter tabs rather than the Tabs primitive. Confirmed zero importers with `grep`, then deleted the file to remove dead code from the bundle.
 
 The lesson: generated scaffolding sometimes adds components "in case they're needed". Any file that is not imported is dead weight — verify with a grep before shipping.
+
+---
+
+## 19. Second double space — same file, different string
+
+**When:** Phase 3 second code review — `components/ui/sheet.tsx`
+
+**What was wrong:** After fixing the double space in `SheetOverlay` (entry 18), a second double space was found in the `sheetVariants` CVA definition, in the `right` side variant:
+
+```ts
+right: "inset-y-0 right-0 h-full w-3/4  border-l data-[state=closed]:..."
+//                                    ^^
+```
+
+The first review pass caught `SheetOverlay`. The second pass caught this one. Both were in the same file, generated in the same session.
+
+**What I did instead:** Removed the extra space. One-character fix, zero functional impact.
+
+The lesson: a first-pass nit sweep doesn't guarantee the file is clean. Generated className strings are long enough that a second space is easy to miss on a first read. When a file has one whitespace error, check the rest of its string literals.
+
+---
+
+## 20. `Promise.race` timeout didn't cancel the upstream API request
+
+**When:** Phase 3 second code review — `app/api/ask/route.ts`
+
+**What I asked for:** A 20-second timeout that aborts the Claude API call if it takes too long.
+
+**What I got:**
+
+```ts
+const timeoutPromise = new Promise<never>((_, reject) =>
+  setTimeout(() => reject(new Error('The request timed out. Please try again.')), TIMEOUT_MS),
+)
+return await Promise.race([runClaude(question), timeoutPromise])
+```
+
+**What was wrong:** `Promise.race` resolves to whichever promise settles first — but it does not cancel the other. When the timeout fires, `timeoutPromise` rejects and the outer `await` throws. The `runClaude` promise, however, keeps running. The in-flight Anthropic API call continues to completion, consuming API credits and holding the HTTP connection open, even though the response is thrown away. Under load, this could accumulate many zombie requests.
+
+The timeout detection also relied on string matching (`msg.toLowerCase().includes('timed out')`), which would silently misclassify any other error that happened to contain those words.
+
+**What I did instead:** Replaced `Promise.race` with `AbortController`:
+
+```ts
+const controller = new AbortController()
+const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
+try {
+  const result = await runClaude(question, controller.signal)
+  clearTimeout(timeoutId)
+  return result
+} catch (err) {
+  clearTimeout(timeoutId)
+  if (controller.signal.aborted) {
+    return NextResponse.json({ error: 'The request timed out. Please try again.' }, { status: 504 })
+  }
+  return NextResponse.json({ error: toErrorMessage(err) }, { status: 500 })
+}
+```
+
+`runClaude` now accepts an `AbortSignal` and passes it to both `client.messages.create` calls. When `controller.abort()` fires, the Anthropic SDK throws `APIUserAbortError`, the connection is released, and `controller.signal.aborted` is used to detect the timeout rather than string matching.
+
+The lesson: `Promise.race` is not cancellation. It is a race to observe the first result — the loser keeps running. Any "timeout" that uses `Promise.race` without an `AbortSignal` is a resource leak. Use `AbortController` when you need to actually stop work.
+
+---
+
+## 21. `toLocaleTimeString` on the server used UTC; `suppressHydrationWarning` fixed the SSR mismatch
+
+**When:** Phase 3 second and third code review — `app/dashboard/page.tsx` → `components/dashboard/dashboard-header.tsx`
+
+**What I asked for:** A "Last updated" timestamp in the dashboard header reflecting when the stock data was last refreshed.
+
+**What I got (original):**
+
+```ts
+// page.tsx — server component
+const lastUpdatedAt = latestStockUpdate
+  ? latestStockUpdate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+  : 'Unknown'
+```
+
+**What was wrong (first problem):** `toLocaleTimeString` respects the runtime's timezone. On Vercel, the server runs in UTC. A user in New York (UTC-5) who refreshed at 9:00 AM would see "2:00 PM" in the header. The formatted string was computed server-side and passed as a prop — there was no way for the browser to correct it.
+
+**First fix:** Moved formatting to `DashboardHeader`, a client component, by passing the raw ISO string instead:
+
+```ts
+// page.tsx
+const lastUpdatedAt = latestStockUpdate?.toISOString() ?? null
+
+// dashboard-header.tsx ('use client')
+const formattedTime = lastUpdatedAt
+  ? new Date(lastUpdatedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: true })
+  : 'Unknown'
+```
+
+**What was wrong (second problem, introduced by the first fix):** Client components are still server-side rendered for the initial HTML. On the server, `toLocaleTimeString(undefined, ...)` runs in UTC and produces "2:00 PM". On hydration in the browser, it re-runs in the user's timezone and produces "9:00 AM". React detects the mismatch and logs a hydration warning (error in strict mode).
+
+**Second fix:** Added `suppressHydrationWarning` to the span that displays the timestamp:
+
+```tsx
+<span className="hidden sm:inline" suppressHydrationWarning>
+  Last updated: {formattedTime}
+</span>
+```
+
+This is the React-sanctioned escape hatch for values that are intentionally different during SSR — clocks, timestamps, random IDs. The server renders UTC in the initial HTML; the browser corrects it on hydration without React warning.
+
+The lesson: moving formatting to a client component doesn't escape SSR — client components still render on the server for the initial paint. For any value that depends on the user's local context (timezone, locale, random seed), either use `suppressHydrationWarning` or defer the computation to `useEffect` so it never runs during SSR.
+
+---
+
+## 22. Middleware redirected unauthenticated API requests to the login page
+
+**When:** Phase 3 second code review — `middleware.ts`
+
+**What I asked for:** Middleware that protects all dashboard routes, redirecting unauthenticated users to `/login`.
+
+**What I got:**
+
+```ts
+const isPublic =
+  pathname.startsWith('/login') ||
+  pathname.startsWith('/api/health') ||
+  pathname.startsWith('/_next') ||
+  pathname.startsWith('/favicon')
+```
+
+**What was wrong:** `/api/ask` was not in the public list. An unauthenticated `fetch('/api/ask', ...)` from a browser would receive a `302 → /login` redirect from the middleware — returning an HTML login page, not a JSON error response. The route handler's own `401` logic was unreachable. Any client that checked `res.ok` would get `true` (302 is not an error code for `fetch`), then fail trying to parse HTML as JSON.
+
+In practice, the ask-box only runs on the authenticated dashboard, so the scenario never triggered. But the route handler's auth check was misleading — it could never execute — and any non-browser client (curl, test harness) would get a confusing response.
+
+**What I did instead:** Broadened the public path to cover all API routes:
+
+```ts
+pathname.startsWith('/api/') ||
+```
+
+API routes handle their own authentication and return proper JSON error responses. Middleware should not intercept them.
+
+The lesson: middleware that blanket-redirects unauthenticated requests breaks API routes. API routes speak JSON; a redirect returns HTML. Either mark all `/api/` paths as public and let routes handle auth, or give API routes a separate response path that returns `401` JSON instead of a redirect.
+
+---
+
+## 23. Silent `!` assertions hid an invariant and would give a useless error on failure
+
+**When:** Phase 3 second code review — `app/dashboard/page.tsx` and `app/api/ask/route.ts`
+
+**What I asked for:** After calling `fetchRankedProducts()`, map each ranked product back to its full database record to build the `EnrichedProduct` shape.
+
+**What I got (in two places):**
+
+```ts
+// page.tsx
+const db = dbById.get(r.id)!
+
+// route.ts
+supplierName: dbById.get(r.id)!.supplier.name,
+```
+
+**What was wrong:** The `!` asserts that `dbById.get(r.id)` is non-null. The assertion is provably true — `ranked` is derived from the same `dbProducts` array that `dbById` is built from, so every id in `ranked` exists in the map. But:
+
+1. The invariant is invisible to the next reader — they see `!` and have to trace the data flow to understand why it's safe.
+2. If the invariant ever breaks (e.g. `fetchRankedProducts` is refactored), `dbById.get(r.id)` returns `undefined`, the `!` suppresses the type error, and the crash is a `TypeError: Cannot read properties of undefined (reading 'supplier')` with no context about which product caused it or why the map lookup failed.
+3. The same pattern appeared in two separate files, with no shared enforcement.
+
+**What I did instead:** Added a typed helper to `lib/inventory-data.ts`:
+
+```ts
+export function requireDbRecord<T>(map: Map<string, T>, id: string): T {
+  const record = map.get(id)
+  if (!record) throw new Error(`Invariant violated: ranked product ${id} not found in DB map`)
+  return record
+}
+```
+
+Both call sites now use `requireDbRecord(dbById, r.id)`. If the invariant breaks, the error message names the product ID and the violated assumption — not a generic `TypeError`.
+
+The lesson: `!` is a promise to the type checker, not to future readers. When the safety of a lookup depends on a data-flow invariant (both values come from the same query), extract a helper that makes the invariant explicit and throws a meaningful error on failure. The `!` operator should be reserved for situations where the type system is simply wrong about nullability, not for suppressing a lookup that could genuinely fail.
