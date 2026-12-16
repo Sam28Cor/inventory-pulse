@@ -6,25 +6,23 @@ import { fetchRankedProducts, requireDbRecord } from '@/lib/inventory-data'
 import { FilterSchema, applyFilter, summarizeProducts, type FilterInput } from '@/lib/ask-filters'
 import { toErrorMessage } from '@/lib/errors'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
+import { prisma } from '@/lib/prisma'
 
-// ─── Rate limit: 10 req / min per IP ──────────────────────────────────────────
-// NOTE: in-memory store — not shared across serverless instances and resets on
-// cold starts. Effective for single-instance dev; replace with Upstash Redis or
-// a Supabase counter before allowing public access in production (Phase 4).
-const rateMap = new Map<string, { count: number; resetAt: number }>()
-const RATE_LIMIT = 10
+// ─── Rate limit: 20 req / min per authenticated user ──────────────────────────
+// Stored in the rate_limits Postgres table so the counter is shared across
+// serverless instances and survives cold starts.
+const RATE_LIMIT = 20
 const RATE_WINDOW_MS = 60_000
 
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateMap.get(ip)
-  if (!entry || now > entry.resetAt) {
-    rateMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS })
-    return true
-  }
-  if (entry.count >= RATE_LIMIT) return false
-  entry.count++
-  return true
+async function checkRateLimit(userId: string): Promise<boolean> {
+  const windowStart = new Date(Math.floor(Date.now() / RATE_WINDOW_MS) * RATE_WINDOW_MS)
+  const { count } = await prisma.rateLimit.upsert({
+    where: { userId_windowStart: { userId, windowStart } },
+    create: { userId, windowStart, count: 1 },
+    update: { count: { increment: 1 } },
+    select: { count: true },
+  })
+  return count <= RATE_LIMIT
 }
 
 // ─── Request schema ────────────────────────────────────────────────────────────
@@ -164,14 +162,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // x-real-ip is set by Vercel's infrastructure and cannot be spoofed by clients.
-  // Falling back to the rightmost x-forwarded-for entry (Vercel appends the real
-  // client IP there); leftmost is client-controlled and must not be trusted.
-  const ip =
-    request.headers.get('x-real-ip') ??
-    request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim() ??
-    'unknown'
-  if (!checkRateLimit(ip)) {
+  if (!await checkRateLimit(user.id)) {
     return NextResponse.json({ error: 'Too many requests. Please wait a minute.' }, { status: 429 })
   }
 

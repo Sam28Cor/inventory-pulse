@@ -977,4 +977,44 @@ function createPrismaClient() {
 
 Production continues to use the transaction-mode pooler via `DATABASE_URL`. Development uses the session-mode URL which supports concurrent persistent connections.
 
+---
+
+## 27. Entry 26's fix was wrong — session-mode pooler exhausts the free-tier connection pool
+
+**When:** Debugging a "Could not load inventory data" error that appeared during a live review session
+
+**What Entry 26 concluded:** Use Supabase's session-mode pooler (port 5432) as `DIRECT_URL` for development, because it doesn't enforce `connection_limit=1` and supports concurrent persistent connections.
+
+**What was actually wrong with that conclusion:** Session-mode pooler (port 5432) allocates one dedicated Postgres connection per Prisma client. It does not multiplex. Running a handful of diagnostic scripts — each creating a `PrismaClient` without calling `$disconnect()` before `process.exit()` — saturated the free tier's connection pool in minutes. The dashboard then showed the error boundary on every request, even though the port was reachable via TCP. The error changed from a timeout to "Can't reach database server" because PgBouncer was accepting TCP connections but had no slots to complete the Postgres handshake.
+
+**What I did instead:** Point both `DATABASE_URL` and `DIRECT_URL` at the transaction-mode pooler (port 6543) and add `sslmode=require`. Remove `connection_limit=1` — that parameter throttles Prisma's own connection pool, not PgBouncer's. With transaction-mode, PgBouncer multiplexes many Prisma connections over a small number of actual Postgres connections, so individual scripts opening and not closing a client do not exhaust the pool.
+
+```
+DATABASE_URL="...pooler.supabase.com:6543/postgres?pgbouncer=true&sslmode=require"
+DIRECT_URL="...pooler.supabase.com:6543/postgres?pgbouncer=true&sslmode=require"
+```
+
+The lesson: session-mode and transaction-mode are not interchangeable. Session-mode is "one real connection per client" — fine for a single long-lived server but lethal for anything that creates multiple short-lived clients. Transaction-mode is "share connections across clients per transaction" — the right choice when the client count is not controlled. `sslmode=require` must be explicit; relying on SSL negotiation produces intermittent failures that look like network errors.
+
+---
+
+## 28. AI-generated README had two factual errors that didn't match the code
+
+**When:** Pre-submission audit of README.md against the actual codebase
+
+**What the README said:**
+
+1. "It scans 200 SKUs against **30 days** of sales history" (opening paragraph)
+2. "Tabs across the top filter the list by stock-out risk, excess inventory, **unreliable supplier**, or healthy" (Screens section)
+
+**What was wrong:**
+
+1. The seed script generates **90 days** of sales history per product (`seed.ts:60` — `totalSold / 90`). The 30-day figure appears elsewhere in the README correctly (the ranking window uses 30 days of recent sales). The opening paragraph confused the ranking window with the seed data depth.
+
+2. The filter tab is labelled **"Late supplier"** in `priority-list.tsx:14`, and the underlying category value is `late-supplier` throughout the codebase. "Unreliable supplier" is a reasonable description of what the tab means, but it is not what the UI says. A reviewer opening the app would see a discrepancy immediately.
+
+**What I did instead:** Read the actual source (`seed.ts`, `priority-list.tsx`) and corrected both strings. Neither error would have been caught by running tests — they are documentation errors, not logic errors. The fix required a human cross-checking prose against code, not a compiler.
+
+The lesson: AI-generated documentation drifts from the code it describes. Numbers and UI labels are the most common failure points because the model writes from context, not from reading the live file. Any README claim that cites a specific number, label, or file path should be verified against the source before publishing.
+
 The lesson: `connection_limit=1` on a PgBouncer transaction-mode pooler is correct for serverless functions (each invocation is independent) but pathological for a local dev server (concurrent requests share one process). The `DATABASE_URL` / `DIRECT_URL` split in Prisma exists precisely for this: use the pooler in prod, bypass it in dev. If `router.refresh()` causes connection pool errors in development, the fix is a URL split, not a retry loop or longer timeout.

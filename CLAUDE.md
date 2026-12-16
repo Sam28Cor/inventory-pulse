@@ -92,28 +92,24 @@ Do not do these without explicit instruction:
 - [x] CLAUDE.md created
 - [x] MCP servers connected
 - [x] Database schema + seed data
-- [x] Business logic + tests (88 tests, all passing)
+- [x] Business logic + tests (126 tests, all passing)
 - [x] Auth + login (Supabase Auth, middleware protection)
 - [x] Priority view (Server Component, ranked by urgency, filter tabs, loading/empty/error states)
-- [x] Ask the data (`query_inventory` tool use, 10 req/min rate limit, 20s timeout, filter + rows in response)
+- [x] Ask the data (`query_inventory` tool use, 20 req/min distributed rate limit keyed on user ID, 20s timeout, filter + rows in response)
 - [x] Recommendation panel (deterministic reorder formula + sparkline + "Copy recommendation" button)
 - [x] Dashboard header ("Last updated" timestamp + refresh button + sign out)
 - [x] UI polish (Instrument Serif + Geist Sans, blue accent, risk stripe badges)
+- [x] README.md (`/README.md`) and approach note (`/docs/one-pager.md`)
 - [ ] Deployed to Vercel
 
 ## Next Steps
 
-Phase 4 — deploy to Vercel.
+Phase 10 — production hardening and deploy.
 
-1. Create a Vercel project linked to this repo.
-2. Set all env vars in Vercel dashboard:
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY`
-   - `DATABASE_URL` (Supabase Postgres connection pooler URL)
-   - `DIRECT_URL` (Supabase Postgres direct URL for migrations)
-   - `ANTHROPIC_API_KEY`
-3. Run `pnpm tsx prisma/seed-user.ts` against the production Supabase instance to create the demo user (`ops@demo.nine67.com` / `DemoPass123!`).
-4. Run `pnpm prisma migrate deploy` or apply the migration SQL directly in Supabase Studio.
-5. Run `pnpm prisma db seed` to populate realistic product, supplier, and sales data.
-6. **Before allowing public access:** replace the in-memory rate limiter in `app/api/ask/route.ts` with a distributed store (Upstash Redis or a Supabase counter table). The current limiter resets on cold starts and is not shared across serverless instances.
+1. ~~Replace the in-memory rate limiter~~ Done. Rate limiter is now Postgres-backed (`rate_limits` table), keyed on user ID, 20 req/min.
+2. Create a Vercel project linked to this repo.
+3. Set all env vars in the Vercel dashboard (see `.env.example` for the full list).
+4. Run `pnpm prisma migrate deploy` against the production database, or apply the migration SQL directly in Supabase Studio.
+5. Run `pnpm prisma db seed` to populate product, supplier, and sales data.
+6. Run `pnpm seed:user` to create the demo user (`ops@demo.nine67.com` / `DemoPass123!`) against the production Supabase instance.
+7. Verify the deployed app: sign in, check the priority list loads, submit a question in the ask box, confirm the recommendation panel shows a reorder quantity.

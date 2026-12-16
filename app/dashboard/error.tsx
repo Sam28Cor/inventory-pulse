@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 export default function DashboardError({
   reset,
 }: {
-  error: Error & { digest?: string }
+  error?: Error & { digest?: string }
   reset: () => void
 }) {
   const router = useRouter()

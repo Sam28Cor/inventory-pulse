@@ -44,8 +44,9 @@ export function RecommendationPanel({ product }: RecommendationPanelProps) {
       : 'N/A'
 
   async function handleCopy() {
+    if (!product) return
     try {
-      await navigator.clipboard.writeText(product!.reason)
+      await navigator.clipboard.writeText(product.reason)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
