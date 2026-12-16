@@ -52,3 +52,12 @@ model StockLevel {
   currentQuantity Int
   lastUpdated     DateTime @default(now())
 }
+
+model RateLimit {
+  userId      String   @map("user_id")
+  windowStart DateTime @map("window_start")
+  count       Int      @default(0)
+
+  @@id([userId, windowStart])
+  @@map("rate_limits")
+}
