@@ -94,7 +94,7 @@ Business logic lives entirely in `/lib` as pure TypeScript functions. Pages and 
 
 ## How the AI is used
 
-Claude Code (Anthropic's coding assistant) drafted the business logic, seed data script, and API route. Every output was reviewed and tested before merging. Four examples where the first draft was wrong and had to be fixed:
+Claude Code (Anthropic's coding assistant) drafted the business logic, seed data script, and API route. Every output was reviewed and tested before merging. The full record is in [`AI-JOURNAL.md`](./AI-JOURNAL.md) — 26 entries documenting every AI output that was rejected or rewritten, and why. Four examples:
 
 **1. Division-by-zero in `calculateDaysOfSupply`**
 The initial output returned `currentStock / avgDailySales` with no guard. When a product has no sales history, `avgDailySales` is zero, and JavaScript silently returns `Infinity`. The ranking formula divides by days-of-supply to weight low-runway products higher, so a discontinued SKU with zero sales would rank as the most urgent item every morning. The function was rewritten to explicitly return `Number.POSITIVE_INFINITY` as a sentinel for the no-sales case; the urgency score formula guards with `isFinite(daysOfSupply)` and assigns zero urgency to those products instead. (`lib/inventory.ts:25`, `lib/inventory.ts:55`)
