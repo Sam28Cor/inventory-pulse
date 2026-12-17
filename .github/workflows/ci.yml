@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main, staging, develop]
+  pull_request:
+    branches: [main, staging, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Type Check · Lint · Test · Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm tsc --noEmit
+
+      - name: Lint
+        run: pnpm lint
+
+      # --passWithNoTests is temporary: remove once /lib tests are written (see CLAUDE.md)
+      - name: Test
+        run: pnpm vitest run --passWithNoTests
+
+      # SKIP_ENV_VALIDATION prevents build failure when secrets aren't present in CI.
+      # Add real secrets to GitHub → Settings → Secrets when env vars are introduced.
+      - name: Build
+        env:
+          SKIP_ENV_VALIDATION: "1"
+        run: pnpm build

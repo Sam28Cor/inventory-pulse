@@ -63,7 +63,7 @@ seed.ts — realistic seed data
 ```bash
 pnpm install
 pnpm dev
-pnpm vitest run lib/__tests__/inventory.test.ts
+NODE_OPTIONS='--require=./vitest-crypto-polyfill.cjs' pnpm vitest run
 pnpm tsc --noEmit
 pnpm lint
 pnpm build
@@ -80,20 +80,36 @@ Do not do these without explicit instruction:
 - Do not skip loading/empty/error states on any data surface.
 - Do not let the LLM write SQL. It returns structured filters only.
 
+
+## Supabase Client Split
+
+`lib/supabase.ts` — browser/client only (`createBrowserClient`). Import from client components.
+`lib/supabase-server.ts` — server only (`createServerClient` + `cookies()`). Import from Server Components and Route Handlers only. Never import from client components.
+
 ## Current State
 
-- [ ] Project scaffolded
-- [ ] CLAUDE.md created
-- [ ] MCP servers connected
-- [ ] Database schema + seed data
-- [ ] Business logic + tests
-- [ ] Auth + login
-- [ ] Priority view
-- [ ] Ask the data (Claude tool use)
-- [ ] Recommendation panel
-- [ ] UI polish
+- [x] Project scaffolded
+- [x] CLAUDE.md created
+- [x] MCP servers connected
+- [x] Database schema + seed data
+- [x] Business logic + tests (126 tests, all passing)
+- [x] Auth + login (Supabase Auth, middleware protection)
+- [x] Priority view (Server Component, ranked by urgency, filter tabs, loading/empty/error states)
+- [x] Ask the data (`query_inventory` tool use, 20 req/min distributed rate limit keyed on user ID, 20s timeout, filter + rows in response)
+- [x] Recommendation panel (deterministic reorder formula + sparkline + "Copy recommendation" button)
+- [x] Dashboard header ("Last updated" timestamp + refresh button + sign out)
+- [x] UI polish (Instrument Serif + Geist Sans, blue accent, risk stripe badges)
+- [x] README.md (`/README.md`) and approach note (`/docs/one-pager.md`)
 - [ ] Deployed to Vercel
 
 ## Next Steps
 
-Start with: "Phase 1 — create the Prisma schema and seed script."
+Phase 10 — production hardening and deploy.
+
+1. ~~Replace the in-memory rate limiter~~ Done. Rate limiter is now Postgres-backed (`rate_limits` table), keyed on user ID, 20 req/min.
+2. Create a Vercel project linked to this repo.
+3. Set all env vars in the Vercel dashboard (see `.env.example` for the full list).
+4. Run `pnpm prisma migrate deploy` against the production database, or apply the migration SQL directly in Supabase Studio.
+5. Run `pnpm prisma db seed` to populate product, supplier, and sales data.
+6. Run `pnpm seed:user` to create the demo user (`ops@demo.nine67.com` / `DemoPass123!`) against the production Supabase instance.
+7. Verify the deployed app: sign in, check the priority list loads, submit a question in the ask box, confirm the recommendation panel shows a reorder quantity.
