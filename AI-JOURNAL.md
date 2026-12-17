@@ -1018,3 +1018,68 @@ The lesson: session-mode and transaction-mode are not interchangeable. Session-m
 The lesson: AI-generated documentation drifts from the code it describes. Numbers and UI labels are the most common failure points because the model writes from context, not from reading the live file. Any README claim that cites a specific number, label, or file path should be verified against the source before publishing.
 
 The lesson: `connection_limit=1` on a PgBouncer transaction-mode pooler is correct for serverless functions (each invocation is independent) but pathological for a local dev server (concurrent requests share one process). The `DATABASE_URL` / `DIRECT_URL` split in Prisma exists precisely for this: use the pooler in prod, bypass it in dev. If `router.refresh()` causes connection pool errors in development, the fix is a URL split, not a retry loop or longer timeout.
+
+---
+
+## 29. Replaced the Anthropic SDK with Google Gemini due to exhausted API credits
+
+**When:** Post-deploy smoke test — the "Ask the data" feature returned a 400 error in production
+
+**What the error said:**
+
+```
+400 Your credit balance is too low to access the Anthropic API.
+Please go to Plans & Billing to upgrade or purchase credits.
+```
+
+**What was wrong:** The Anthropic free-tier credits from account creation were exhausted. The API key was valid but the account had a zero balance.
+
+**What I did instead:** Swapped the AI provider to Google Gemini, which offers a free tier with no credit card required. The only file that changed was `app/api/ask/route.ts`. The architectural pattern — model returns a structured filter object, deterministic code runs the query, model explains the result — is identical across both SDKs. Changes made:
+
+- Removed `@anthropic-ai/sdk`, added `@google/generative-ai 0.24.1`
+- Replaced `Anthropic` client with `GoogleGenerativeAI` client
+- Replaced Anthropic `tools[]` schema with Gemini `functionDeclarations[]` schema (same fields, different shape)
+- Enum fields in the schema require an explicit `format: 'enum'` property in the Gemini SDK — the TypeScript compiler caught this immediately
+- Two-step conversation pattern is identical: send question → receive function call → send function result → receive answer
+- Rate limiter, auth, Zod validation, timeout, and all business logic unchanged
+
+The lesson: isolating AI calls to a single route handler (`app/api/ask/route.ts`) makes provider swaps a 50-line change. The rest of the application — UI, DB, auth, business logic — has zero awareness of which model is behind the endpoint.
+
+---
+
+## 30. Assumed Gemini API keys always start with `AIzaSy` — that assumption was wrong
+
+**When:** Setting up the Gemini API key in `.env.local` and Vercel
+
+**What I assumed:** All Google AI Studio API keys start with `AIzaSy`. When the user pasted a key starting with `AQ.`, I told them it was invalid and asked for a new one.
+
+**What was actually wrong:** Newer Google AI Studio keys use an `AQ.` prefix — a different credential format tied to a specific Google Cloud project. Both formats are valid. I compounded the error by prepending `AIzaSy` to the `AQ.` key before storing it, producing a completely invalid value.
+
+**What I did instead:** Read the key directly from the user's screenshot of the API key details page, used the exact value shown, removed the corrupted Vercel secret, and added the correct one.
+
+The lesson: do not validate secret formats against pattern assumptions. Store exactly what the user provides. If the API rejects it, the rejection error will describe the actual problem. Guessing at formats and transforming the value introduces a silent corruption that is harder to debug than the original error.
+
+---
+
+## 31. Available Gemini models had to be discovered by querying the API directly
+
+**When:** Finding the right model name after the provider swap
+
+**What happened:** The model name in `route.ts` was set to `gemini-1.5-flash`. The API returned 404 — not available on `v1beta`. Following the error message's suggestion, I tried `gemini-2.0-flash` — also unavailable ("no longer available, please use `gemini-3.8-flash`"). Switching to `gemini-3.8-flash` returned 503 (high demand). Trying `gemini-3.8-flash-lite` returned 404 (does not exist).
+
+**What I did instead:** Queried the API's model listing endpoint directly to get the authoritative list:
+
+```bash
+curl "https://generativelanguage.googleapis.com/v1beta/models?key=$GEMINI_API_KEY" \
+  | python3 -c "
+import json,sys
+data=json.load(sys.stdin)
+for m in data.get('models',[]):
+    if 'generateContent' in m.get('supportedGenerationMethods',[]):
+        print(m['name'])
+"
+```
+
+This returned the exact set of models that support `generateContent` for this key. The current stable model is `gemini-3.8-flash`. The 503 is a temporary capacity issue on Google's side, not a configuration error. The app stays on `gemini-3.8-flash` and falls back gracefully with a 504 timeout if the model is unavailable.
+
+The lesson: when a provider's model names are uncertain, query the listing endpoint rather than guessing. Error messages from AI APIs often suggest the wrong successor model or lag behind actual availability. The listing endpoint is the only authoritative source.

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import Anthropic from '@anthropic-ai/sdk'
+import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai'
 import { z } from 'zod'
 import { categorizeProduct, type EnrichedProduct } from '@/lib/inventory'
 import { fetchRankedProducts, requireDbRecord } from '@/lib/inventory-data'
@@ -9,8 +9,6 @@ import { createServerSupabaseClient } from '@/lib/supabase-server'
 import { prisma } from '@/lib/prisma'
 
 // ─── Rate limit: 20 req / min per authenticated user ──────────────────────────
-// Stored in the rate_limits Postgres table so the counter is shared across
-// serverless instances and survives cold starts.
 const RATE_LIMIT = 20
 const RATE_WINDOW_MS = 60_000
 
@@ -31,7 +29,7 @@ const BodySchema = z.object({
 })
 
 const TIMEOUT_MS = 20_000
-const MODEL = process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-4-6'
+const MODEL = process.env.GEMINI_MODEL ?? 'gemini-3.8-flash'
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 async function fetchEnrichedProducts(): Promise<EnrichedProduct[]> {
@@ -44,68 +42,71 @@ async function fetchEnrichedProducts(): Promise<EnrichedProduct[]> {
   }))
 }
 
-// ─── Module-level singletons (constructed once, reused across requests) ────────
-const client = new Anthropic()
-
-const tools: Anthropic.Tool[] = [
-  {
-    name: 'query_inventory',
-    description:
-      'Query the inventory database to answer questions about products, stock levels, and risk. Call this for any inventory-related question.',
-    input_schema: {
-      type: 'object' as const,
-      properties: {
-        product_name_contains: {
-          type: 'string',
-          description: 'Filter by product name (case-insensitive partial match)',
-        },
-        category: {
-          type: 'string',
-          description: 'Filter by product category (e.g. Electronics, Apparel)',
-        },
-        risk_type: {
-          type: 'string',
-          enum: ['stock_out', 'excess', 'late_supplier', 'all'],
-          description: 'Filter by risk category',
-        },
-        days_ahead: {
-          type: 'number',
-          description: 'Return only products that will stock out within this many days',
-        },
-        sort_by: {
-          type: 'string',
-          enum: ['urgency', 'name', 'stock'],
-          description: 'How to sort the results (default: urgency)',
-        },
-      },
-    },
-  },
-]
+// ─── Module-level singletons ───────────────────────────────────────────────────
+const client = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
 const systemPrompt = `You are an inventory intelligence assistant for an operations team.
-You MUST answer inventory questions by calling the query_inventory tool — never answer from memory.
-If the question is not about inventory, stock levels, products, or suppliers, refuse politely without calling the tool.
-When you receive tool results, give a direct, plain-English answer in 2–4 sentences. Cite product names and numbers.`
+You MUST answer inventory questions by calling the query_inventory function — never answer from memory.
+If the question is not about inventory, stock levels, products, or suppliers, refuse politely without calling the function.
+When you receive function results, give a direct, plain-English answer in 2–4 sentences. Cite product names and numbers.`
 
 // ─── Route handler ─────────────────────────────────────────────────────────────
-async function runClaude(question: string, signal: AbortSignal): Promise<NextResponse> {
-  const step1 = await client.messages.create(
-    {
-      model: MODEL,
-      max_tokens: 512,
-      system: systemPrompt,
-      tools,
-      messages: [{ role: 'user', content: question }],
-    },
-    { signal },
-  )
+async function runGemini(question: string, signal: AbortSignal): Promise<NextResponse> {
+  const model = client.getGenerativeModel({
+    model: MODEL,
+    systemInstruction: systemPrompt,
+    tools: [
+      {
+        functionDeclarations: [
+          {
+            name: 'query_inventory',
+            description:
+              'Query the inventory database to answer questions about products, stock levels, and risk. Call this for any inventory-related question.',
+            parameters: {
+              type: SchemaType.OBJECT,
+              properties: {
+                product_name_contains: {
+                  type: SchemaType.STRING,
+                  description: 'Filter by product name (case-insensitive partial match)',
+                },
+                category: {
+                  type: SchemaType.STRING,
+                  description: 'Filter by product category (e.g. Electronics, Apparel)',
+                },
+                risk_type: {
+                  type: SchemaType.STRING,
+                  format: 'enum',
+                  enum: ['stock_out', 'excess', 'late_supplier', 'all'],
+                  description: 'Filter by risk category',
+                },
+                days_ahead: {
+                  type: SchemaType.NUMBER,
+                  description: 'Return only products that will stock out within this many days',
+                },
+                sort_by: {
+                  type: SchemaType.STRING,
+                  format: 'enum',
+                  enum: ['urgency', 'name', 'stock'],
+                  description: 'How to sort the results (default: urgency)',
+                },
+              },
+            },
+          },
+        ],
+      },
+    ],
+  })
 
-  if (step1.stop_reason === 'tool_use') {
-    const toolUse = step1.content.find((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use')
-    if (!toolUse) {
-      return NextResponse.json({ error: 'Unexpected API response.' }, { status: 500 })
-    }
-    const filterResult = FilterSchema.safeParse(toolUse.input)
+  const chat = model.startChat()
+  const step1 = await chat.sendMessage(question)
+
+  if (signal.aborted) throw new Error('aborted')
+
+  const functionCalls = step1.response.functionCalls()
+
+  if (functionCalls && functionCalls.length > 0) {
+    const fc = functionCalls[0]
+    const filterResult = FilterSchema.safeParse(fc.args)
     const filter: FilterInput = filterResult.success ? filterResult.data : {}
 
     const allProducts = await fetchEnrichedProducts()
@@ -115,26 +116,13 @@ async function runClaude(question: string, signal: AbortSignal): Promise<NextRes
       ? baseSum
       : `Note: the requested filter parameters could not be validated; showing top results by urgency instead.\n${baseSum}`
 
-    const step2 = await client.messages.create(
-      {
-        model: MODEL,
-        max_tokens: 512,
-        system: systemPrompt,
-        tools,
-        messages: [
-          { role: 'user', content: question },
-          { role: 'assistant', content: step1.content },
-          {
-            role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: toolUse.id, content: summary }],
-          },
-        ],
-      },
-      { signal },
-    )
+    if (signal.aborted) throw new Error('aborted')
 
-    const textBlock = step2.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
-    const answer = textBlock?.text ?? 'I found the data but could not generate a summary.'
+    const step2 = await chat.sendMessage([
+      { functionResponse: { name: fc.name, response: { output: summary } } },
+    ])
+
+    const answer = step2.response.text()
 
     const rows = filtered.map((p) => ({
       name: p.name,
@@ -147,9 +135,8 @@ async function runClaude(question: string, signal: AbortSignal): Promise<NextRes
     return NextResponse.json({ answer, filter, rows, refusal: false })
   }
 
-  // Claude answered without calling the tool — treat as a refusal
-  const textBlock = step1.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
-  const answer = textBlock?.text ?? 'I can only answer questions about your inventory data.'
+  // Gemini answered without calling the function — treat as a refusal
+  const answer = step1.response.text() || 'I can only answer questions about your inventory data.'
   return NextResponse.json({ answer, filter: {}, rows: [], refusal: true })
 }
 
@@ -177,7 +164,7 @@ export async function POST(request: NextRequest) {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
-    const result = await runClaude(question, controller.signal)
+    const result = await runGemini(question, controller.signal)
     clearTimeout(timeoutId)
     return result
   } catch (err) {
