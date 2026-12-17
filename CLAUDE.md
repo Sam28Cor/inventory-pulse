@@ -100,16 +100,15 @@ Do not do these without explicit instruction:
 - [x] Dashboard header ("Last updated" timestamp + refresh button + sign out)
 - [x] UI polish (Instrument Serif + Geist Sans, blue accent, risk stripe badges)
 - [x] README.md (`/README.md`) and approach note (`/docs/one-pager.md`)
-- [ ] Deployed to Vercel
+- [x] Deployed to Vercel (https://inventory-pulse-gilt.vercel.app)
 
 ## Next Steps
 
-Phase 10 — production hardening and deploy.
+Phase 10 — complete. Production is live.
 
-1. ~~Replace the in-memory rate limiter~~ Done. Rate limiter is now Postgres-backed (`rate_limits` table), keyed on user ID, 20 req/min.
-2. Create a Vercel project linked to this repo.
-3. Set all env vars in the Vercel dashboard (see `.env.example` for the full list).
-4. Run `pnpm prisma migrate deploy` against the production database, or apply the migration SQL directly in Supabase Studio.
-5. Run `pnpm prisma db seed` to populate product, supplier, and sales data.
-6. Run `pnpm seed:user` to create the demo user (`ops@demo.nine67.com` / `DemoPass123!`) against the production Supabase instance.
-7. Verify the deployed app: sign in, check the priority list loads, submit a question in the ask box, confirm the recommendation panel shows a reorder quantity.
+- Live URL: https://inventory-pulse-gilt.vercel.app
+- Demo login: ops@demo.nine67.com / DemoPass123!
+- Rate limiter: Postgres-backed `rate_limits` table, 20 req/min per user ID
+- Env vars set in Vercel: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, DATABASE_URL, DIRECT_URL, ANTHROPIC_API_KEY
+- Note: GitHub auto-deploy not connected. Run `vercel --prod` to redeploy manually.
+- Note: `.env` uses port 6543 (transaction pooler) for DATABASE_URL — required for serverless. DIRECT_URL uses port 5432 (session pooler) for migrations.
